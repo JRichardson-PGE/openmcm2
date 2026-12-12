@@ -188,8 +188,13 @@ const MUSIC_SLIDER: &str = "MusicVolumeSlider";
 
 /// Fits the Music Volume slider into the Sound page's volume box, under
 /// In-game Volume as far below it as that is below User Interface Volume,
-/// with Quality and its two choices moved onto one line under it.
+/// with Quality and its two choices moved onto one line under it. Only once
+/// the player has put songs of their own in the music folder: until then the
+/// page stays the original's, untouched.
 fn add_music_slider(d: &mut Dlg, volume: u32) {
+    if crate::music::pieces(&crate::music::dir()).is_empty() {
+        return;
+    }
     let at = |n: &str| d.place_of(n);
     let (Some(ui_text), Some(text), Some(slider), Some(quality), Some(eight), Some(sixteen)) = (
         at("UserInterfaceVolumeText"),

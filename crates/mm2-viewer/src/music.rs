@@ -1,8 +1,9 @@
 //! Music in races: a tweak of the fork's, not the game's. The original has
 //! none in a race (docs/sound.md); this plays the player's own pieces
 //! (`.ogg` or `.wav` in the music folder) in a shuffled round. With none
-//! there a race has no music, as in the original. The Music Volume slider
-//! on the Sound page sets how loud, 0 off, and says where the folder is.
+//! there a race has no music, as in the original. Once there are songs in
+//! the folder, a Music Volume slider shows on the Sound page (how loud, 0
+//! off) and says where the folder is; with none the page is the original's.
 //!
 //! The next piece is decoded on a thread of its own, one ahead, so a long
 //! file never holds up a frame.

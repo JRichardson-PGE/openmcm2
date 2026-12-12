@@ -87,6 +87,10 @@ power lines, radios and more.
 None in a race. The game opens the CD audio device only to stop it and read its status (0x4320a0, 0x4320c0);
 there is no MCI play. The menus' sound comes from their movies.
 
+Own music (an extra, not the game's): put `.ogg` or `.wav` songs in the `Music` folder beside your saves
+(or pass `--music-dir=PATH`). Once there are songs there, the Sound page shows a Music Volume slider; far left
+is off. With no songs the page and the races are the original's.
+
 ## Checked against a recording (SX01, 2026-10-23)
 
 The original's engine buffer, captured under CrossOver with the same inputs, against the port's
