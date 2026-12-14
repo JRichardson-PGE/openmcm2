@@ -132,6 +132,7 @@ pub use game::Game;
 pub use pad::{PadFamily, PadSource, PadState, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, DPAD_UP};
 mod hud;
 mod input;
+mod binds;
 #[cfg(feature = "pads")]
 mod pad;
 mod morph;
@@ -5472,6 +5473,11 @@ struct App {
     /// The profile's joystick map (its current device, or the first
     /// joystick when that is the keyboard), and its Analog Axes switch.
     pad_map: [(i32, i32); profile::ACTIONS],
+    /// The profile's own bindings: second bindings and the race keys.
+    binds: binds::Binds,
+    /// The pad's triggers pulled last frame, while the controls page
+    /// waits for an input.
+    triggers_pulled: [bool; 2],
     analog: bool,
     /// Each raced frame's keys, controls and the player's state
     /// (`MM2_RIDE_LOG=FILE`), to set a live ride beside a tape of the
@@ -5819,6 +5825,8 @@ impl App {
             stick: Controls::default(),
             key_map: input::KeyMap::factory(),
             pad_map: input::factory_pad(),
+            binds: binds::Binds::default(),
+            triggers_pulled: [false; 2],
             analog: true,
             ride_log: std::env::var("MM2_RIDE_LOG").ok().and_then(|p| crate::fs::File::create(p).ok()).map(|f| {
                 use std::io::Write as _;
@@ -6296,6 +6304,7 @@ impl App {
                             self.pad_map
                         );
                         self.analog = p.controls.analog_axes;
+                        self.binds = p.binds.clone();
                         if let race::Bike::Player(b) = &mut r.racers[r.player].bike {
                             b.gas_gyro = p.controls.gas_gyro;
                             b.brake_gyro = p.controls.brake_gyro;
@@ -7351,6 +7360,39 @@ impl App {
         }
     }
 
+    /// A race key the Controls page binds (see [`binds::Extra`]): what
+    /// the game's (or the fork's) fixed key for it did.
+    fn race_key(&mut self, e: binds::Extra) {
+        use binds::Extra;
+        match e {
+            Extra::Restart => {
+                self.leave_vehicle(false);
+                if let (Some(r), Some(t)) = (&mut self.race, &self.track) {
+                    r.restart(&t.ground());
+                }
+            }
+            // The Helmet Cam (F1), straight in and out; the next view
+            // (Numpad 5, 0x467ec0).
+            Extra::HelmetCam | Extra::ChangeView if self.follow => {
+                let name = self.race.as_mut().map(|r| if e == Extra::HelmetCam { r.toggle_helmet() } else { r.next_view() });
+                if let (Some(name), Some((_, hud))) = (name, &mut self.hud) {
+                    hud.say(name);
+                }
+            }
+            Extra::HelmetCam | Extra::ChangeView => {}
+            Extra::QuickGetUp => self.get_back_on(),
+            // Into or out of a vehicle (Extras).
+            Extra::Vehicle => self.toggle_drive(),
+            // The others (0x4203e0).
+            Extra::WatchPrevious | Extra::WatchNext => {
+                if let Some(r) = &mut self.race {
+                    r.watch_next(e == Extra::WatchNext);
+                }
+            }
+            Extra::PhotoMode => self.enter_photo(),
+        }
+    }
+
     fn ctrl(&self) -> bool {
         self.keys.contains(&KeyCode::ControlLeft) || self.keys.contains(&KeyCode::ControlRight)
     }
@@ -7526,16 +7568,27 @@ impl App {
     /// (Z and X from the factory), or the first gamepad's A and B (our
     /// picks until the controls page sets them).
     fn trick_buttons(&self) -> [bool; 2] {
-        let b = [
-            self.key_map.held(input::STUNTS_LOW, &self.keys) || self.pad_held(input::STUNTS_LOW),
-            self.key_map.held(input::STUNTS_HIGH, &self.keys) || self.pad_held(input::STUNTS_HIGH),
-        ];
-        b
+        [input::STUNTS_LOW, input::STUNTS_HIGH].map(|a| self.action_held(a))
     }
 
     /// Each action held this frame, on the keys or the gamepad.
     fn actions_held(&self) -> [bool; profile::ACTIONS] {
-        std::array::from_fn(|a| self.key_map.held(a, &self.keys) || self.pad_held(a))
+        std::array::from_fn(|a| self.action_held(a))
+    }
+
+    /// Whether an action is held this frame: its key, its joystick input
+    /// or its second binding (the fork's).
+    fn action_held(&self, a: usize) -> bool {
+        self.key_map.held(a, &self.keys) || self.pad_held(a) || self.second_held(a)
+    }
+
+    /// Whether an action's own or second binding of the fork's is held.
+    fn second_held(&self, a: usize) -> bool {
+        let key = |code: u32| self.keys.iter().any(|&k| screens::keys::scan_code(k) == Some(code));
+        [self.binds.main[a], self.binds.second[a]]
+            .into_iter()
+            .flatten()
+            .any(|bind| binds::held(bind, &key, self.pads.as_ref()))
     }
 
     /// The joystick in use, as the profile maps it (0x449e20 binds the
@@ -7753,13 +7806,21 @@ impl App {
             return;
         }
         if !self.in_menus() {
-            // Buttons the map leaves free: Back (DirectInput's button 6)
-            // the fork's quick get-up, Start (7) out of the race as
-            // Escape, the D-pad's up the next camera view, its right
-            // the Helmet Cam and its down a vehicle (drive.rs).
-            let free = |b: i32| presses.contains(&pad::Press::Button(b)) && !self.pad_map.iter().any(|&(k, c)| k == 2 && c == b);
-            let (back, start, view, helmet) = (free(6), free(7), free(pad::DPAD_UP), free(pad::DPAD_RIGHT));
-            let vehicle = free(pad::DPAD_DOWN);
+            // Buttons the map leaves free: Start (7) pauses, and the
+            // race keys the Controls page binds have theirs (from the
+            // factory Back the fork's quick get-up, the D-pad's up the
+            // next camera view, its right the Helmet Cam and its down a
+            // vehicle, drive.rs).
+            let free = |b: i32| {
+                presses.contains(&pad::Press::Button(b))
+                    && !self.pad_map.iter().any(|&(k, c)| k == 2 && c == b)
+                    && !self.binds.second.contains(&Some(binds::Bind::Button(b)))
+            };
+            let start = free(7);
+            let keys: Vec<binds::Extra> = binds::Extra::ALL
+                .into_iter()
+                .filter(|&e| self.binds.extra(e).iter().any(|&b| matches!(b, binds::Bind::Button(n) if free(n))))
+                .collect();
             // Paused: Start or the back button (east) on with the race,
             // the south button out of it; nothing else.
             if self.pad_pause {
@@ -7771,13 +7832,6 @@ impl App {
                 }
                 return;
             }
-            if back {
-                self.get_back_on();
-            }
-            // The D-pad's down: into or out of a vehicle, as V (Extras).
-            if vehicle {
-                self.toggle_drive();
-            }
             // Start pauses the race; on the podium it goes on to the menu.
             if start && self.front.is_some() && self.loading.is_none() {
                 if self.race.as_ref().is_some_and(|r| r.podium.is_some() || r.racers[r.player].finished.is_some()) {
@@ -7787,17 +7841,33 @@ impl App {
                 }
                 return;
             }
-            if self.follow && (view || helmet) {
-                let name = self.race.as_mut().map(|r| if helmet { r.toggle_helmet() } else { r.next_view() });
-                if let (Some(name), Some((_, hud))) = (name, &mut self.hud) {
-                    hud.say(name);
-                }
+            for e in keys {
+                self.race_key(e);
             }
             return;
         }
         let now = self.start.elapsed().as_secs_f32();
         let Some(f) = &mut self.front else { return };
         if f.wants_pad() {
+            // As the fork's bindings have them too: a stick's side, and
+            // a trigger pulled past a third.
+            let Some(pads) = &self.pads else { return };
+            let mut binds: Vec<binds::Bind> = presses
+                .iter()
+                .map(|&press| match press {
+                    pad::Press::Button(n) => binds::Bind::Button(n),
+                    pad::Press::Axis(code) => {
+                        binds::Bind::Axis(code, if pads.axis(code).unwrap_or(0.0) < 0.0 { -1 } else { 1 })
+                    }
+                })
+                .collect();
+            let pulled = [pad::Trigger::Left, pad::Trigger::Right].map(|t| pads.trigger(t) > pad::THROTTLE_ON);
+            let was = std::mem::replace(&mut self.triggers_pulled, pulled);
+            for (i, t) in [binds::Trigger::Left, binds::Trigger::Right].into_iter().enumerate() {
+                if pulled[i] && !was[i] {
+                    binds.push(binds::Bind::Trigger(t));
+                }
+            }
             for press in presses {
                 let input = match press {
                     pad::Press::Button(n) => (2, n),
@@ -7805,6 +7875,14 @@ impl App {
                 };
                 let Some(f) = &mut self.front else { return };
                 let next = f.pad_input(&self.audio, input);
+                if !matches!(next, frontend::Next::Stay) {
+                    self.next(next);
+                    return;
+                }
+            }
+            for b in binds {
+                let Some(f) = &mut self.front else { return };
+                let next = f.pad_bind(&self.audio, b);
                 if !matches!(next, frontend::Next::Stay) {
                     self.next(next);
                     return;
@@ -8870,14 +8948,20 @@ impl App {
                         if self.spawn_key(code) {
                             return;
                         }
+                        // The race keys the Controls page binds (R, C, F1,
+                        // G, V, F, [ and ] from the factory), without Ctrl
+                        // or Alt, which have keys of their own.
+                        let alt = self.keys.contains(&KeyCode::AltLeft) || self.keys.contains(&KeyCode::AltRight);
+                        if !self.ctrl() && !alt {
+                            let extra = screens::keys::scan_code(code).and_then(|c| self.binds.extra_for(binds::Bind::Key(c)));
+                            if let Some(e) = extra {
+                                self.race_key(e);
+                                self.keys.insert(code);
+                                return;
+                            }
+                        }
                         match code {
                             KeyCode::Tab => self.follow = !self.follow && self.race.is_some(),
-                            KeyCode::KeyR => {
-                                self.leave_vehicle(false);
-                                if let (Some(r), Some(t)) = (&mut self.race, &self.track) {
-                                    r.restart(&t.ground());
-                                }
-                            }
                             KeyCode::Equal | KeyCode::NumpadAdd if !self.held => {
                                 if let Some((_, hud)) = &mut self.hud {
                                     hud.zoom_by(-1.0);
@@ -8916,31 +9000,12 @@ impl App {
                             // F1: the Helmet Cam, straight in and out
                             // (on a Mac keyboard, fn+F1 unless the F keys are
                             // set as standard function keys).
-                            KeyCode::F1 if self.follow => {
-                                if let Some(name) = self.race.as_mut().map(|r| r.toggle_helmet()) {
-                                    if let Some((_, hud)) = &mut self.hud {
-                                        hud.say(name);
-                                    }
-                                }
-                            }
-                            KeyCode::Numpad5 | KeyCode::KeyC if self.follow => {
-                                if let Some(r) = &mut self.race {
-                                    let name = r.next_view();
-                                    if let Some((_, hud)) = &mut self.hud {
-                                        hud.say(name);
-                                    }
-                                }
-                            }
                             // Ctrl+G and Ctrl+B flip the gyros; Ctrl and a
                             // digit sends that chat message, and / opens the
                             // chat (Shift+/ its mode) in a network race;
                             // [ and ], Page Up and Down watch the others
                             // (0x4203e0).
                             KeyCode::KeyG | KeyCode::KeyB if self.ctrl() => self.flip_gyro(code == KeyCode::KeyG),
-                            // G alone: the fork's quick get-up.
-                            KeyCode::KeyG => self.get_back_on(),
-                            // V alone: into or out of a vehicle (Extras).
-                            KeyCode::KeyV => self.toggle_drive(),
                             KeyCode::Digit0
                             | KeyCode::Digit1
                             | KeyCode::Digit2
@@ -8962,11 +9027,6 @@ impl App {
                             KeyCode::Slash if self.net.is_some() => {
                                 let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
                                 self.chat_key(shift);
-                            }
-                            KeyCode::BracketLeft | KeyCode::PageUp | KeyCode::BracketRight | KeyCode::PageDown => {
-                                if let Some(r) = &mut self.race {
-                                    r.watch_next(matches!(code, KeyCode::BracketRight | KeyCode::PageDown));
-                                }
                             }
                             // The race's switches (0x4e54c0).
                             KeyCode::F4 => self.flip_cues(),
@@ -8997,8 +9057,6 @@ impl App {
                                 }
                             }
                             KeyCode::KeyP if self.ctrl() && tweaks::get().screenshot_key => self.shoot = true,
-                            // F: photo mode (an extra).
-                            KeyCode::KeyF if !self.ctrl() => self.enter_photo(),
                             // The original's hidden freeze camera (the cut
                             // content extra): Ctrl+F holds the race, Ctrl+Q
                             // has the Numpad move the point looked at, E
