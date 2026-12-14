@@ -20,7 +20,7 @@ pub struct Player {
     pub steer_keys: KeyAxis,
     pub lean_keys: KeyAxis,
     pub stick: Controls,
-    pub pad_smooth: (f32, Option<std::time::Instant>),
+    pub pad_smooth: (f32, Option<web_time::Instant>),
     /// The pad's buttons down last frame, a bit each, to see presses.
     pub buttons: u32,
 }
