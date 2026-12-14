@@ -133,6 +133,7 @@ pub use pad::{PadFamily, PadSource, PadState, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, 
 mod hud;
 mod input;
 mod binds;
+mod split;
 #[cfg(feature = "pads")]
 mod pad;
 mod morph;
@@ -2106,7 +2107,27 @@ const RIDER_PROBES: [(&str, [f32; 3]); 15] = [
 /// under the ground.
 fn feel_riders(race: &mut Race, renderer: &TerrainRenderer) {
     // Live play poses the player's rider at each physics step instead,
-    // from copies of the models (race::Feel).
+    // from copies of the models (race::Feel); each split screen
+    // player's too.
+    let mut skip = Vec::new();
+    for k in 0..=race.seats.len() {
+        race.swap_seat(k);
+        make_feel(race, renderer);
+        if race.fixed_step && race.input.is_some() && race.feel.is_some() {
+            skip.push(race.player);
+        }
+        race.swap_seat(k);
+    }
+    for (i, r) in race.racers.iter_mut().enumerate() {
+        if r.bike.wreck().is_some() || skip.contains(&i) {
+            continue;
+        }
+        feel_rider(r, renderer, race.time);
+    }
+}
+
+/// The player's rider's models for posing at each step, once.
+fn make_feel(race: &mut Race, renderer: &TerrainRenderer) {
     let stepped = race.fixed_step && race.input.is_some();
     if stepped && race.feel.is_none() {
         let me = &race.racers[race.player];
@@ -2125,15 +2146,15 @@ fn feel_riders(race: &mut Race, renderer: &TerrainRenderer) {
             });
         }
     }
-    let skip = stepped.then_some(race.player).filter(|_| race.feel.is_some());
-    for (i, r) in race.racers.iter_mut().enumerate() {
-        if r.bike.wreck().is_some() || Some(i) == skip {
-            continue;
-        }
+}
+
+/// Hands one rider's probes, as drawn, to the bike.
+fn feel_rider(r: &mut race::Racer, renderer: &TerrainRenderer, time: f32) {
+    {
         // The bike's pose node, as drawn: what the cross-up or a trick's
         // bike motion turns it by.
         if let Some(frame) = renderer.object_frame_index(r.object, "Bike") {
-            if let Some(Some(m)) = renderer.object_frames(r.object, &[frame], race.time).first() {
+            if let Some(Some(m)) = renderer.object_frames(r.object, &[frame], time).first() {
                 let local = r.bike.place().inverse() * *m;
                 let x = local.x_axis.truncate().normalize_or(Vec3::X);
                 let z = x.cross(local.y_axis.truncate()).normalize_or(Vec3::Z);
@@ -2147,9 +2168,9 @@ fn feel_riders(race: &mut Race, renderer: &TerrainRenderer) {
         let rider = r.object + 1;
         let frames: Option<Vec<usize>> = RIDER_PROBES.iter().map(|(bone, _)| renderer.object_frame_index(rider, bone)).collect();
         let Some(frames) = frames else {
-            continue;
+            return;
         };
-        let posed = renderer.object_frames(rider, &frames, race.time);
+        let posed = renderer.object_frames(rider, &frames, time);
         let place = if r.pose.crossed() {
             r.bike.place()
         } else {
@@ -5478,6 +5499,18 @@ struct App {
     /// The pad's triggers pulled last frame, while the controls page
     /// waits for an input.
     triggers_pulled: [bool; 2],
+    /// Split screen (an extra): the players at this computer, the first
+    /// the race's own player; empty, one player as the game has it.
+    split: Vec<split::Player>,
+    /// The enhanced look as it was before a split screen race turned it
+    /// off, to put back after.
+    split_look: Option<bool>,
+    /// Split screen: the keyboard's keys put by while a player without it
+    /// is read.
+    split_keys: HashSet<KeyCode>,
+    /// The first player's camera this frame, eye and target (game's
+    /// coordinates), for drawing their part again after the others'.
+    first_eye: (Vec3, Vec3),
     analog: bool,
     /// Each raced frame's keys, controls and the player's state
     /// (`MM2_RIDE_LOG=FILE`), to set a live ride beside a tape of the
@@ -5776,6 +5809,9 @@ struct State {
     bike_res: Option<Vec<u8>>,
     /// The graphics card's name, for the developer overlay.
     gpu: String,
+    /// Split screen: each player's picture, copied into their part of the
+    /// window.
+    split_pictures: Vec<wgpu::Texture>,
 }
 
 impl State {
@@ -5827,6 +5863,10 @@ impl App {
             pad_map: input::factory_pad(),
             binds: binds::Binds::default(),
             triggers_pulled: [false; 2],
+            split: Vec::new(),
+            split_look: None,
+            split_keys: HashSet::new(),
+            first_eye: (Vec3::ZERO, Vec3::Z),
             analog: true,
             ride_log: std::env::var("MM2_RIDE_LOG").ok().and_then(|p| crate::fs::File::create(p).ok()).map(|f| {
                 use std::io::Write as _;
@@ -6012,6 +6052,7 @@ impl App {
             preview: None,
             bike_res: None,
             gpu: adapter.get_info().name,
+            split_pictures: Vec::new(),
         };
         if let Some(track) = &self.track {
             Self::show_track(&mut state, track, self.visibility(), self.ecosystem());
@@ -6338,6 +6379,8 @@ impl App {
                         mm2_physics::career::Tables::shipped().stunt_purse(setup.event as usize)
                     });
                 }
+                // Split screen (an extra): a rider for each pad and the keyboard.
+                self.setup_split(&track, setup.net.is_none() && setup.mode != frontend::GHOST);
                 // Each racer's engine class, from their bike (the default
                 // grid rides 250s).
                 let player = self.race.as_ref().map_or(PLAYER, |r| r.player);
@@ -6409,7 +6452,8 @@ impl App {
         }
         match r.time_left() {
             Some(left) => left <= 0.0,
-            None => r.racers[r.player].finished.is_some(),
+            // Split screen: once every player is in.
+            None => r.humans().iter().all(|&i| r.racers[i].finished.is_some()),
         }
     }
 
@@ -6417,6 +6461,7 @@ impl App {
     /// three of a finished race and the Podiums option is on (0x45f610,
     /// 0x45e490); Esc again leaves it.
     fn end_race(&mut self) {
+        self.end_split();
         self.leave_vehicle(false);
         let (Some(r), Some(track), Some(f)) = (&mut self.race, &self.track, &self.front) else {
             return self.back_to_menu();
@@ -6465,6 +6510,7 @@ impl App {
     }
 
     fn back_to_menu(&mut self) {
+        self.end_split();
         self.set_pad_pause(false);
         self.leave_vehicle(false);
         self.note_playtime();
@@ -7393,6 +7439,152 @@ impl App {
         }
     }
 
+    /// Split screen (an extra): shares a single race out to a player for
+    /// each pad and the keyboard, on bikes the computer would have ridden.
+    fn setup_split(&mut self, track: &Track, allowed: bool) {
+        self.end_split();
+        #[cfg(feature = "pads")]
+        {
+            if !allowed || !tweaks::more().split_screen || self.replay.is_some() {
+                return;
+            }
+            let Some(r) = &mut self.race else { return };
+            let ids = self.pads.as_ref().map(|p| p.ids()).unwrap_or_default();
+            let free: Vec<usize> = (0..r.racers.len())
+                .filter(|&i| i != r.player && r.ghost != Some(i) && !r.away(i))
+                .collect();
+            let players = split::players(&ids, free.len() + 1);
+            if players.is_empty() {
+                eprintln!("split screen: needs a pad and a computer rider to take over ({} pads, {} riders)", ids.len(), free.len());
+                return;
+            }
+            let ground = track.ground();
+            for &i in free.iter().take(players.len() - 1) {
+                r.add_seat(&ground, i);
+            }
+            // Not a lap for the leaderboards or the records.
+            r.jumped = true;
+            eprintln!(
+                "split screen: {} players ({})",
+                players.len(),
+                players
+                    .iter()
+                    .map(|p| match (p.pad, p.keyboard) {
+                        (Some(n), true) => format!("pad {n} and keyboard"),
+                        (Some(n), false) => format!("pad {n}"),
+                        (None, _) => "keyboard".to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            self.split = players;
+            // The original look: the enhanced one's pictures carry over
+            // from frame to frame, which the players' views would mix.
+            self.split_look = Some(graphics::showing_on());
+            graphics::set_showing(false);
+        }
+    }
+
+    /// Back to one player, the look as it was.
+    fn end_split(&mut self) {
+        self.split.clear();
+        if let Some(on) = self.split_look.take() {
+            graphics::set_showing(on);
+        }
+    }
+
+    /// Reads split screen player `k`'s controller from now: their pad
+    /// alone, the keyboard only if it is theirs, and their own copies of
+    /// the steering's state. [`App::split_leave`] puts it all back.
+    fn split_enter(&mut self, k: usize) {
+        let Some(p) = self.split.get_mut(k) else { return };
+        #[cfg(feature = "pads")]
+        if let Some(pads) = &mut self.pads {
+            pads.set_only(Some(p.pad));
+        }
+        if !p.keyboard {
+            std::mem::swap(&mut self.keys, &mut self.split_keys);
+        }
+        if k > 0 {
+            std::mem::swap(&mut self.steer_keys, &mut p.steer_keys);
+            std::mem::swap(&mut self.lean_keys, &mut p.lean_keys);
+            std::mem::swap(&mut self.stick, &mut p.stick);
+            std::mem::swap(&mut self.pad_smooth, &mut p.pad_smooth);
+        }
+    }
+
+    fn split_leave(&mut self, k: usize) {
+        let Some(p) = self.split.get_mut(k) else { return };
+        #[cfg(feature = "pads")]
+        if let Some(pads) = &mut self.pads {
+            pads.set_only(None);
+        }
+        if !p.keyboard {
+            std::mem::swap(&mut self.keys, &mut self.split_keys);
+        }
+        if k > 0 {
+            std::mem::swap(&mut self.steer_keys, &mut p.steer_keys);
+            std::mem::swap(&mut self.lean_keys, &mut p.lean_keys);
+            std::mem::swap(&mut self.stick, &mut p.stick);
+            std::mem::swap(&mut self.pad_smooth, &mut p.pad_smooth);
+        }
+    }
+
+    /// The other split screen players' input this frame: their controls,
+    /// trick buttons, actions held and stick, each from their own pad.
+    fn split_inputs(&mut self, dt: f32) -> Vec<(Controls, [bool; 2], [bool; profile::ACTIONS], Controls)> {
+        let mut out = Vec::new();
+        for k in 1..self.split.len() {
+            self.split_enter(k);
+            let c = if self.follow { self.controls(dt) } else { Controls::default() };
+            let b = if self.follow { self.trick_buttons() } else { [false; 2] };
+            let a = if self.follow { self.actions_held() } else { [false; profile::ACTIONS] };
+            let stick = if self.follow {
+                self.stick
+            } else {
+                Controls { steer: f32::NAN, lean: f32::NAN, ..Controls::default() }
+            };
+            self.split_leave(k);
+            out.push((c, b, a, stick));
+        }
+        out
+    }
+
+    /// Split screen: each player's pad buttons for the race keys (the
+    /// camera views, the quick get-up), for that player.
+    #[cfg(feature = "pads")]
+    fn split_pad_keys(&mut self) {
+        for k in 0..self.split.len() {
+            let Some(pad) = self.split[k].pad else { continue };
+            let Some(pads) = &mut self.pads else { return };
+            pads.set_only(Some(Some(pad)));
+            let held = (0..32).filter(|&n| pads.button(n)).fold(0u32, |m, n| m | 1 << n);
+            pads.set_only(None);
+            let fresh = held & !self.split[k].buttons;
+            self.split[k].buttons = held;
+            let free = |b: i32| {
+                (0..32).contains(&b)
+                    && fresh & 1 << b != 0
+                    && !self.pad_map.iter().any(|&(kind, c)| kind == 2 && c == b)
+                    && !self.binds.second.contains(&Some(binds::Bind::Button(b)))
+                    && !self.binds.main.contains(&Some(binds::Bind::Button(b)))
+            };
+            let keys: Vec<binds::Extra> = binds::Extra::ALL
+                .into_iter()
+                .filter(|&e| self.binds.extra(e).iter().any(|&b| matches!(b, binds::Bind::Button(n) if free(n))))
+                .collect();
+            for e in keys {
+                if let Some(r) = &mut self.race {
+                    r.swap_seat(k);
+                }
+                self.race_key(e);
+                if let Some(r) = &mut self.race {
+                    r.swap_seat(k);
+                }
+            }
+        }
+    }
+
     fn ctrl(&self) -> bool {
         self.keys.contains(&KeyCode::ControlLeft) || self.keys.contains(&KeyCode::ControlRight)
     }
@@ -7817,8 +8009,11 @@ impl App {
                     && !self.binds.second.contains(&Some(binds::Bind::Button(b)))
             };
             let start = free(7);
+            // Split screen: each player's pad works the race keys for them
+            // (below), not the first player's.
             let keys: Vec<binds::Extra> = binds::Extra::ALL
                 .into_iter()
+                .filter(|_| self.split.is_empty())
                 .filter(|&e| self.binds.extra(e).iter().any(|&b| matches!(b, binds::Bind::Button(n) if free(n))))
                 .collect();
             // Paused: Start or the back button (east) on with the race,
@@ -7843,6 +8038,9 @@ impl App {
             }
             for e in keys {
                 self.race_key(e);
+            }
+            if !self.split.is_empty() {
+                self.split_pad_keys();
             }
             return;
         }
@@ -8004,7 +8202,15 @@ impl App {
             None => 0.0,
             Some(s) => 0.4 * (3.0f32 / 0.4).powf((s as f32 / 100.0).min(1.0)),
         };
+        // Split screen: the first player's riding shakes only their pad.
+        let first = self.split.first().map(|p| p.pad);
+        if first.is_some() {
+            pads.set_only(first);
+        }
         pads.rumble(self.shake.map(|s| (s * gain).min(1.0)));
+        if first.is_some() {
+            pads.set_only(None);
+        }
     }
 
     #[cfg(not(feature = "pads"))]
@@ -8098,6 +8304,12 @@ impl App {
             self.end_race();
             return;
         }
+        // Split screen: the first player reads only their own pad (and
+        // the keyboard) here; the others after.
+        let split_on = !self.split.is_empty() && self.race.as_ref().is_some_and(|r| r.seats.len() + 1 == self.split.len());
+        if split_on {
+            self.split_enter(0);
+        }
         let controls = if self.follow {
             self.controls(dt)
         } else {
@@ -8130,6 +8342,10 @@ impl App {
             _ => controls,
         };
         let acts = self.actions_held();
+        if split_on {
+            self.split_leave(0);
+        }
+        let seat_inputs = if split_on { self.split_inputs(dt) } else { Vec::new() };
         let Some(track) = &self.track else { return };
         let Some(state) = &mut self.state else { return };
         if let (Some(rp), Some(r)) = (&mut self.replay, &mut self.race) {
@@ -8260,11 +8476,32 @@ impl App {
                 } else {
                     [false; 2]
                 };
+                // The other split screen players' input, for their seats.
+                let stepped = r.input.is_some();
+                for (k, &(c, b, a, stick)) in seat_inputs.iter().enumerate() {
+                    let Some(seat) = r.seats.get_mut(k) else { break };
+                    seat.controls = c;
+                    seat.buttons = b;
+                    seat.actions = [a[input::KAHUNA], a[input::TAUNT]];
+                    seat.cam_keys = ride::CamKeys {
+                        thrill: a[input::THRILL_CAM],
+                        reverse: a[input::REVERSE_CAM],
+                        ..ride::CamKeys::default()
+                    };
+                    if stepped {
+                        seat.input.get_or_insert_with(Default::default).hold(a, stick);
+                    } else {
+                        seat.input = None;
+                    }
+                    let i = seat.player;
+                    r.racers[i].bike.hands(a[input::CLUTCH], a[input::BACK_UP]);
+                }
                 let (eye, target) = r.update(&track.ground(), controls, dt);
                 let (eye, target) = match &mut self.drive {
                     Some(d) => d.camera(&track.terrain, dt),
                     None => (eye, target),
                 };
+                self.first_eye = (eye, target);
                 let mut splashes = Vec::new();
                 if let Some(renderer) = &mut state.renderer {
                     throw_dirt(r, &track.ground(), track.sun, &mut renderer.particles, dt);
@@ -8418,7 +8655,125 @@ impl App {
         };
         // Text is drawn at the window's own resolution, Retina included.
         s.sprites.scale = (size.0 as f32 / 640.0).min(size.1 as f32 / 480.0);
-        if let (true, Some(renderer)) = (racing, &mut s.renderer) {
+        // Split screen: each player's picture and display in their part of
+        // the window (not in a replay, photo mode or on the podium).
+        let split_n = self.split.len();
+        let split_drawn = racing
+            && split_n > 1
+            && self.replay.is_none()
+            && !self.photo
+            && self.trailer.is_none()
+            && s.config.usage.contains(wgpu::TextureUsages::COPY_DST)
+            && self.race.as_ref().is_some_and(|r| r.podium.is_none() && r.seats.len() + 1 == split_n);
+        if let (true, Some(renderer), Some(race), Some(track)) = (split_drawn, &mut s.renderer, &mut self.race, &self.track) {
+            let time = race.time;
+            let format = s.config.format.add_srgb_suffix();
+            // The window black first: the fourth corner stays so with three.
+            {
+                let mut encoder = s.device.create_command_encoder(&Default::default());
+                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("split screen black"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &window_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                s.queue.submit([encoder.finish()]);
+            }
+            // The first player last, so the scene is left set for them.
+            for k in (1..split_n).chain([0]) {
+                let (x, y, w, h) = split::area(k, split_n, window_size);
+                let (w, h) = (w.max(1), h.max(1));
+                let fresh = |t: &wgpu::Texture| t.width() == w && t.height() == h && t.format() == format;
+                if s.split_pictures.len() < split_n {
+                    s.split_pictures.clear();
+                }
+                if s.split_pictures.get(k).is_none_or(|t| !fresh(t)) {
+                    let t = s.device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("split screen player"),
+                        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                        view_formats: &[],
+                    });
+                    while s.split_pictures.len() <= k {
+                        s.split_pictures.push(t.clone());
+                    }
+                    s.split_pictures[k] = t;
+                }
+                let picture = s.split_pictures[k].clone();
+                let view = picture.create_view(&Default::default());
+                race.swap_seat(k);
+                let (eye, target) = if k == 0 { self.first_eye } else { race.seats[k - 1].eye };
+                let mut camera = Camera::looking_at(renderer::from_game(eye), renderer::from_game(target));
+                camera.fov = race.fov();
+                camera.roll = race.camera_roll();
+                show(race, track, renderer, eye, None);
+                let watched = race.racers[race.watching()].object;
+                race.cam_head = renderer.object_frame(watched + 1, "Head", time);
+                if let Some((_, hud)) = &mut self.hud {
+                    renderer.sky_on = hud.show.sky;
+                    renderer.shadows_on = hud.show.shadows;
+                    renderer.particles_on = hud.show.particles;
+                    let aspect = w as f32 / h as f32;
+                    hud.view_proj = Mat4::perspective_rh(camera.fovy(aspect), aspect, 1.0, 20_000.0) * camera.view();
+                    hud.heads = race.racers.iter().map(|r| renderer.object_frame(r.object + 1, "Head", time)).collect();
+                    hud.look(&track.terrain, camera.position);
+                }
+                renderer.cinematic = None;
+                // Each picture goes to the card before the next is set up:
+                // they share the renderer's buffers.
+                s.queue.submit([renderer.render(&s.device, &s.queue, &view, (w, h), &camera, time)]);
+                let mut encoder = s.device.create_command_encoder(&Default::default());
+                if let Some((ui, hud)) = &mut self.hud {
+                    s.sprites.scale = (w as f32 / 640.0).min(h as f32 / 480.0);
+                    let mut gfx = ui::Gfx {
+                        sprites: &mut s.sprites,
+                        device: &s.device,
+                        queue: &s.queue,
+                    };
+                    hud.builder_keys = false;
+                    // The display's own clocks run once a frame.
+                    hud.draw(ui, &mut gfx, race, if k == 0 { self.frame } else { 0.0 });
+                    if self.pad_pause && k == 0 {
+                        #[cfg(feature = "pads")]
+                        let family = self.pads.as_ref().and_then(|p| p.info()).and_then(|i| i.family);
+                        #[cfg(not(feature = "pads"))]
+                        let family = None;
+                        ui.top_lines(&mut gfx, &screens::keys::pause_lines(family));
+                    }
+                    if let (0, Some(fps)) = (k, self.fps_shown) {
+                        ui.frame_rate(&mut gfx, fps);
+                    }
+                    s.sprites.stretch = true;
+                    s.sprites.widescreen = true;
+                    s.sprites.render(&s.device, &mut encoder, &view, (w, h), false);
+                    s.sprites.stretch = false;
+                    s.sprites.widescreen = false;
+                }
+                race.swap_seat(k);
+                encoder.copy_texture_to_texture(
+                    picture.as_image_copy(),
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &frame.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x, y, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    picture.size(),
+                );
+                s.queue.submit([encoder.finish()]);
+            }
+        } else if let (true, Some(renderer)) = (racing, &mut s.renderer) {
             // Animations run on the race's clock, so a restart replays the gate.
             let time = match &self.race {
                 Some(r) => r.time,
