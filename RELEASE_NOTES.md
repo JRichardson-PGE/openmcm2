@@ -1,3 +1,19 @@
+# OpenMCM2 0.9.19
+
+**Mouse steering works, and riders move more smoothly.**
+
+* **Steer with the mouse.** Picking **Mouse** on Options > Controls now
+  works in races, just like the original: move the mouse left and right to
+  turn the bars (they stay where you leave them), left click for gas, right
+  click for the brake, W and S to lean. The pointer is hidden while you
+  ride and comes back in menus and when you pause. Thanks to
+  **gboy1973gamer** for reporting it
+  ([#349](https://github.com/crspytopgn/openmcm2/issues/349)).
+* **Smoother rider moves** (Enhanced, on by default): riders swing smoothly
+  into and out of turns instead of snapping with each key tap, and bend at
+  the knees and elbows to soak up jump landings, more the harder they land.
+  Looks only, the riding is the same. Switch it off under Bikes and scenery.
+
 # OpenMCM2 0.9.18
 
 **Everything stays with the game.**
