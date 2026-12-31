@@ -1,3 +1,15 @@
+# OpenMCM2 0.9.20
+
+**Come and say hello on Discord.**
+
+* **OpenMCM2 has a Discord.** Chat with other riders, share tracks, find
+  races and get help: [discord.gg/xvsmdNmJx8](https://discord.gg/xvsmdNmJx8).
+  It's linked from the main menu (bottom left corner), the launcher (next
+  to the version), the browser play page, the website and GitHub.
+* **The tip note comes sooner.** The one-time "a small tip helps" note on
+  the main menu now shows after 2 hours played instead of 5. Still only
+  once, and its × hides it for good.
+
 # OpenMCM2 0.9.19
 
 **Mouse steering works, and riders move more smoothly.**
