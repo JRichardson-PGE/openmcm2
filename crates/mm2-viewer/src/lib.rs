@@ -72,6 +72,7 @@ mod mm1_rides;
 mod ride_fit;
 mod drive;
 mod mtm_cab;
+mod fixed_cam;
 mod mtm_trucks;
 mod party;
 mod drive_sound;
@@ -5832,6 +5833,16 @@ struct Loading {
     job: job::Job<Result<Track, String>>,
 }
 
+/// The cameras being set up, the race paused under it.
+struct CamSetup {
+    /// Every player's as it was, to put back.
+    before: Vec<ride::Chase>,
+    /// From the pad's pause screen, and back to it after.
+    paused: bool,
+    /// Each player's pad buttons down last frame, to see presses.
+    buttons: [u32; split::MOST],
+}
+
 struct App {
     track: Option<Track>,
     state: Option<State>,
@@ -6013,6 +6024,13 @@ struct App {
     /// online, where the others ride on) under a note of what to press,
     /// Start or back on with it, the south button out of it.
     pad_pause: bool,
+    /// The cameras being set up (the fork's fixed ones), the race paused
+    /// under it; and asked for, from the next frame.
+    cam_setup: Option<CamSetup>,
+    cam_setup_asked: bool,
+    /// The players' cameras as last kept in the profile, and the file; none
+    /// until a race has taken them up.
+    cams: Option<(fixed_cam::Cameras, Option<std::path::PathBuf>)>,
     /// The original's developer overlay (` + D, the cut content extra).
     dev: dev::Overlay,
     photo_follow: bool,
@@ -6337,6 +6355,9 @@ impl App {
             step_once: false,
             system_hold: false,
             pad_pause: false,
+            cam_setup: None,
+            cam_setup_asked: false,
+            cams: None,
             dev: dev::Overlay::default(),
             photo_follow: false,
             photo_note: None,
@@ -6881,6 +6902,7 @@ impl App {
                 }
                 // Split screen (an extra): a rider for each pad and the keyboard.
                 self.setup_split(&track, setup.net.is_none() && setup.mode != frontend::GHOST && game.is_none(), &setup.local);
+                self.take_up_cams();
                 // The monster truck picked: the race starts in it (split
                 // screen's first player rides the bike).
                 self.drive = truck.filter(|_| self.split.is_empty()).and_then(|_| truck_picked(&mut track, mine_at));
@@ -7439,6 +7461,7 @@ impl App {
         }
         eprintln!("race {} by the pad", if on { "paused" } else { "goes on" });
         self.pad_pause = on;
+        self.cam_setup = None;
         self.audio.set_muted(on || self.held || self.system_hold || (self.quiet && tweaks::get().mute_in_background));
         self.feel_pad();
     }
@@ -8005,7 +8028,198 @@ impl App {
                 }
             }
             Extra::PhotoMode => self.enter_photo(),
+            Extra::CameraSetup => self.cam_setup_asked = true,
         }
+    }
+
+    /// The players' views and own cameras as the profile keeps them, for
+    /// a race just made.
+    fn take_up_cams(&mut self) {
+        self.cams = None;
+        let Some(r) = self.race.as_mut().filter(|_| self.replay.is_none()) else { return };
+        let file = self.front.as_ref().and_then(|f| f.user().store.cameras(&f.user().profile.name));
+        let cams = file
+            .as_ref()
+            .and_then(|f| fs::read_to_string(f).ok())
+            .map(|t| fixed_cam::Cameras::parse(&t))
+            .unwrap_or_default();
+        r.set_cameras(&cams.0);
+        self.cams = Some((cams, file));
+    }
+
+    /// Keeps the players' views and own cameras in the profile, if they
+    /// changed.
+    fn keep_cams(&mut self) {
+        let (Some(r), Some((cams, file)), None) = (&self.race, &mut self.cams, &self.replay) else { return };
+        let was = *cams;
+        for (kept, now) in cams.0.iter_mut().zip(r.cameras()) {
+            *kept = now;
+        }
+        if *cams == was {
+            return;
+        }
+        if let Some(Err(e)) = file.as_ref().map(|f| fs::write(f, cams.text())) {
+            eprintln!("keeping the cameras: {e}");
+        }
+    }
+
+    /// Whether the cameras can be set up now: in a race of one's own, with
+    /// the camera on the bike.
+    fn can_set_up_cams(&self) -> bool {
+        self.race.as_ref().is_some_and(|r| r.podium.is_none())
+            && self.follow
+            && self.replay.is_none()
+            && self.net.is_none()
+            && self.drive.is_none()
+            && self.loading.is_none()
+            && !self.held
+            && !self.photo
+            && !self.in_menus()
+            && !self.in_builder()
+    }
+
+    /// Sets the cameras up, the race standing still: from the pad's pause
+    /// (and back to it after), or from a key.
+    fn set_up_cams(&mut self) {
+        if self.cam_setup.is_some() || !self.can_set_up_cams() {
+            return;
+        }
+        let paused = self.pad_pause;
+        self.set_pad_pause(true);
+        let Some(r) = &mut self.race else { return };
+        let before = (0..split::MOST).map_while(|k| r.camera_of(k).copied()).collect();
+        // Alone, straight to one of the fixed cameras; in split screen
+        // each player's view stays until they move it.
+        if self.split.is_empty() {
+            if let Some(c) = r.camera_of(0).filter(|c| !matches!(c.pick(), fixed_cam::Pick::Fixed(_))) {
+                c.set_pick(fixed_cam::Pick::Fixed(fixed_cam::Fixed::Mine));
+            }
+        }
+        // Buttons down already don't count as pressed.
+        self.cam_setup = Some(CamSetup { before, paused, buttons: [u32::MAX; split::MOST] });
+    }
+
+    /// Done setting up: the cameras kept, or put back as they were.
+    fn leave_cam_setup(&mut self, keep: bool) {
+        let Some(setup) = self.cam_setup.take() else { return };
+        if let (false, Some(r)) = (keep, &mut self.race) {
+            for (k, was) in setup.before.into_iter().enumerate() {
+                if let Some(c) = r.camera_of(k) {
+                    *c = was;
+                }
+            }
+        }
+        self.keep_cams();
+        // The pause screen shows the view picked.
+        self.look_through_cams(0.0);
+        if !setup.paused {
+            self.set_pad_pause(false);
+        }
+    }
+
+    /// Player `k` on to the next fixed camera or the one before; from one
+    /// of the game's views to the first or last.
+    fn step_fixed_cam(&mut self, k: usize, by: i32) {
+        use fixed_cam::{Fixed, Pick};
+        let Some(c) = self.race.as_mut().and_then(|r| r.camera_of(k)) else { return };
+        let n = Fixed::ALL.len() as i32;
+        let at = match c.pick() {
+            Pick::Fixed(f) => (f as i32 + by).rem_euclid(n),
+            _ if by > 0 => 0,
+            _ => n - 1,
+        };
+        c.set_pick(Pick::Fixed(Fixed::ALL[at as usize]));
+    }
+
+    /// The set-up's frame: each player moves their own camera, with their
+    /// own pad or the keyboard, and sees it at once.
+    fn cam_setup_frame(&mut self, dt: f32) {
+        use fixed_cam::{Fixed, Nudge, Pick};
+        for k in 0..self.split.len().max(1) {
+            self.split_enter(k);
+            let key = |c: KeyCode| self.keys.contains(&c) as i32 as f32;
+            #[allow(unused_mut)]
+            let mut nudge = Nudge {
+                distance: key(KeyCode::PageDown) - key(KeyCode::PageUp),
+                height: key(KeyCode::ArrowUp) - key(KeyCode::ArrowDown),
+                side: key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft),
+                ahead: key(KeyCode::Home) - key(KeyCode::End),
+            };
+            #[allow(unused_mut)]
+            let mut step = 0;
+            // A rider on the keyboard alone has no pad to read.
+            #[cfg(feature = "pads")]
+            if let Some(pads) = self.pads.as_ref().filter(|_| self.split.get(k).is_none_or(|p| p.pad.is_some())) {
+                let stick = |code: i32| pads.axis(code).filter(|v| v.abs() > 0.2).unwrap_or(0.0);
+                nudge.distance += stick(-5);
+                nudge.height -= stick(-11);
+                nudge.side += stick(-9);
+                nudge.ahead += pads.button(pad::DPAD_UP) as i32 as f32 - pads.button(pad::DPAD_DOWN) as i32 as f32;
+                let held = (0..32).filter(|&n| pads.button(n)).fold(0u32, |m, n| m | 1 << n);
+                if let Some(was) = self.cam_setup.as_mut().and_then(|s| s.buttons.get_mut(k)) {
+                    let fresh = held & !std::mem::replace(was, held);
+                    step = (fresh >> 5 & 1) as i32 - (fresh >> 4 & 1) as i32;
+                }
+            }
+            self.split_leave(k);
+            if step != 0 {
+                self.step_fixed_cam(k, step);
+            }
+            if nudge == Nudge::default() {
+                continue;
+            }
+            let Some(c) = self.race.as_mut().and_then(|r| r.camera_of(k)) else { continue };
+            // A ready-made one moved becomes the player's own.
+            let from = c.fixed.place();
+            c.set_pick(Pick::Fixed(Fixed::Mine));
+            c.fixed.mine = nudge.apply(from, dt);
+        }
+        self.look_through_cams(dt);
+    }
+
+    /// The cameras looked through while the race stands still. The game's
+    /// own close in on a bike that stands, so as time goes by (`dt`) they
+    /// stay as they were.
+    fn look_through_cams(&mut self, dt: f32) {
+        let (Some(r), Some(track)) = (&mut self.race, &self.track) else { return };
+        for k in 0..=r.seats.len() {
+            let fixed = r.camera_of(k).is_some_and(|c| matches!(c.pick(), fixed_cam::Pick::Fixed(_)));
+            if dt > 0.0 && !fixed {
+                continue;
+            }
+            r.swap_seat(k);
+            let keys = std::mem::take(&mut r.cam_keys);
+            let seen = r.camera_only(&track.terrain, dt);
+            r.cam_keys = keys;
+            r.swap_seat(k);
+            match k {
+                0 => self.first_eye = seen,
+                _ => r.seats[k - 1].eye = seen,
+            }
+        }
+        if let Some(state) = &mut self.state {
+            chase_at(&mut state.camera, self.first_eye);
+            state.camera.fov = r.fov();
+            state.camera.roll = r.camera_roll();
+        }
+    }
+
+    /// The lines over player `k`'s paused picture.
+    fn pause_lines(&self, k: usize) -> Vec<String> {
+        #[cfg(feature = "pads")]
+        let (pad, family) = (self.pads.as_ref().is_some_and(|p| !p.ids().is_empty()), self.pads.as_ref().and_then(|p| p.info()).and_then(|i| i.family));
+        #[cfg(not(feature = "pads"))]
+        let (pad, family) = (false, None);
+        if self.cam_setup.is_none() {
+            return if k == 0 { screens::keys::pause_lines(family, self.can_set_up_cams()) } else { Vec::new() };
+        }
+        let Some(kept) = self.race.as_ref().and_then(|r| r.cameras().get(k).copied()) else { return Vec::new() };
+        let place = match kept.view {
+            fixed_cam::Pick::Fixed(f) => Some(f.place().unwrap_or(kept.mine)),
+            _ => None,
+        };
+        let pad = pad && self.split.get(k).is_none_or(|p| p.pad.is_some());
+        screens::keys::camera_lines(family, !pad, kept.view.name(), place)
     }
 
     /// Split screen: shares a single race out to the players the Split
@@ -8593,7 +8807,7 @@ impl App {
             }
             return;
         }
-        if both_sticks && !self.in_menus() && !self.in_builder() && self.track.is_some() {
+        if both_sticks && self.cam_setup.is_none() && !self.in_menus() && !self.in_builder() && self.track.is_some() {
             self.enter_photo();
             if self.photo {
                 return;
@@ -8665,8 +8879,18 @@ impl App {
                 .collect();
             // Paused: Start or the back button (east) on with the race,
             // the south button out of it; nothing else.
+            if self.cam_setup.is_some() {
+                if start || (a && !was_a) {
+                    self.leave_cam_setup(true);
+                } else if b && !was_b {
+                    self.leave_cam_setup(false);
+                }
+                return;
+            }
             if self.pad_pause {
-                if start || (b && !was_b) {
+                if presses.contains(&pad::Press::Button(3)) {
+                    self.set_up_cams();
+                } else if start || (b && !was_b) {
                     self.set_pad_pause(false);
                 } else if a && !was_a {
                     self.set_pad_pause(false);
@@ -8909,6 +9133,14 @@ impl App {
         // The system's menu over a race (a front end's Game::hold): nothing
         // moves on, the race's clock neither; the picture stays as it was.
         // Not online, where the others ride on.
+        if std::mem::take(&mut self.cam_setup_asked) {
+            self.set_up_cams();
+        }
+        if self.cam_setup.is_some() && !self.system_hold {
+            self.cam_setup_frame(dt);
+        } else {
+            self.keep_cams();
+        }
         if (self.system_hold || self.pad_pause) && self.race.is_some() && !self.in_menus() && self.net.is_none() {
             if let (Some(r), Some(track), Some(state)) = (&mut self.race, &self.track, &mut self.state) {
                 if let Some(renderer) = &mut state.renderer {
@@ -9352,6 +9584,9 @@ impl App {
     }
 
     fn redraw(&mut self) {
+        // What a paused picture says, before its parts are borrowed.
+        let paused: [Vec<String>; split::MOST] =
+            std::array::from_fn(|k| if self.pad_pause { self.pause_lines(k) } else { Vec::new() });
         let now = self.start.elapsed().as_secs_f32();
         let progress = self.loading.as_ref().map_or(1.0, |_| {
             let steps = LOAD_STEPS.load(std::sync::atomic::Ordering::Relaxed).min(LOAD_BAR_STEPS);
@@ -9518,12 +9753,8 @@ impl App {
                     hud.builder_keys = false;
                     // The display's own clocks run once a frame.
                     hud.draw(ui, &mut gfx, race, if k == 0 { self.frame } else { 0.0 });
-                    if self.pad_pause && k == 0 {
-                        #[cfg(feature = "pads")]
-                        let family = self.pads.as_ref().and_then(|p| p.info()).and_then(|i| i.family);
-                        #[cfg(not(feature = "pads"))]
-                        let family = None;
-                        ui.top_lines(&mut gfx, &screens::keys::pause_lines(family));
+                    if self.pad_pause {
+                        ui.top_lines(&mut gfx, &paused[k]);
                     }
                     if let (0, Some(fps)) = (k, self.fps_shown) {
                         ui.frame_rate(&mut gfx, fps);
@@ -9678,11 +9909,7 @@ impl App {
                         hud.draw(ui, &mut gfx, race, self.frame);
                         hud.show = shown;
                         if self.pad_pause {
-                            #[cfg(feature = "pads")]
-                            let family = self.pads.as_ref().and_then(|p| p.info()).and_then(|i| i.family);
-                            #[cfg(not(feature = "pads"))]
-                            let family = None;
-                            ui.top_lines(&mut gfx, &screens::keys::pause_lines(family));
+                            ui.top_lines(&mut gfx, &paused[0]);
                         }
                     }
                 }
@@ -10150,6 +10377,20 @@ impl App {
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
                     let photo = self.photo;
+                    // Setting up the cameras takes the keys.
+                    if self.cam_setup.is_some() && event.state == ElementState::Pressed {
+                        match code {
+                            KeyCode::Escape => self.leave_cam_setup(false),
+                            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyK if !event.repeat => self.leave_cam_setup(true),
+                            KeyCode::Tab if !event.repeat => {
+                                self.step_fixed_cam(self.split.iter().position(|p| p.keyboard).unwrap_or(0), 1)
+                            }
+                            _ => {
+                                self.keys.insert(code);
+                            }
+                        }
+                        return;
+                    }
                     if code == KeyCode::Escape && event.state == ElementState::Pressed {
                         if photo {
                             self.leave_photo();

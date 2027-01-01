@@ -131,10 +131,11 @@ pub enum Extra {
     WatchNext,
     Vehicle,
     PhotoMode,
+    CameraSetup,
 }
 
 impl Extra {
-    pub const ALL: [Extra; 8] = [
+    pub const ALL: [Extra; 9] = [
         Extra::ChangeView,
         Extra::HelmetCam,
         Extra::QuickGetUp,
@@ -143,6 +144,7 @@ impl Extra {
         Extra::WatchNext,
         Extra::Vehicle,
         Extra::PhotoMode,
+        Extra::CameraSetup,
     ];
 
     /// Its name in `binds.ini`.
@@ -156,6 +158,7 @@ impl Extra {
             Extra::WatchNext => "WatchNext",
             Extra::Vehicle => "Vehicle",
             Extra::PhotoMode => "PhotoMode",
+            Extra::CameraSetup => "CameraSetup",
         }
     }
 
@@ -170,6 +173,7 @@ impl Extra {
             Extra::WatchNext => "Watch Next Rider",
             Extra::Vehicle => "Enter/Leave Vehicle",
             Extra::PhotoMode => "Photo Mode",
+            Extra::CameraSetup => "Set Up Camera",
         }
     }
 
@@ -191,6 +195,8 @@ impl Extra {
             Extra::Vehicle => vec![Bind::Key(0x2f), Bind::Button(DPAD_DOWN)],
             // F.
             Extra::PhotoMode => vec![Bind::Key(0x21)],
+            // K (a pad has it on the pause screen).
+            Extra::CameraSetup => vec![Bind::Key(0x25)],
         }
     }
 }

@@ -4,6 +4,7 @@
 
 use glam::Vec3;
 use mm2_formats::trn::Terrain;
+use crate::fixed_cam::{Fixed, FixedCam, Pick};
 use mm2_physics::camera::{Preset, View};
 
 /// What the rider is asking for this frame; shared with the player's bike.
@@ -62,7 +63,8 @@ pub fn normal(terrain: &Terrain, at: Vec3) -> Vec3 {
 ///
 /// The states: 0 Chase, 1 Slot, 2 Sky, 3 Rider, 4 User (the camera
 /// button's cycle), 5 frozen (Numpad 0), 6 Reverse Cam and 7 Thrill Cam
-/// (held). The Helmet Cam is the fork's, after User Cam.
+/// (held). The Helmet Cam is the fork's, after User Cam, and then its
+/// fixed cameras ([`crate::fixed_cam`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Chase {
     /// The eye and the point it looks at, as last drawn.
@@ -146,6 +148,8 @@ pub struct Chase {
     move_pin: bool,
     /// The Helmet Cam (not in the original), after User Cam in the cycle.
     pub helmet: bool,
+    /// The fixed cameras (the fork's), after the Helmet Cam.
+    pub fixed: FixedCam,
     /// The Helmet Cam's eye, its height softened apart from its place.
     head: Vec3,
     /// The view's tilt, rad: the Rider Cam's and the Helmet Cam's; the
@@ -379,6 +383,7 @@ impl Chase {
             pinned: None,
             move_pin: false,
             helmet: false,
+            fixed: FixedCam::new(),
             head: position + Vec3::Y * Self::HELMET_UP,
             roll: 0.0,
             lean: 0.0,
@@ -402,6 +407,7 @@ impl Chase {
     pub fn restart(&self, position: Vec3, forward: Vec3) -> Self {
         let mut c = Chase::new(position, forward);
         c.helmet = self.helmet;
+        c.fixed = self.fixed.restart();
         c.real_helmet = self.real_helmet;
         c.frozen = self.frozen;
         c.user = self.user;
@@ -446,20 +452,51 @@ impl Chase {
     /// its view (0x52bff0).
     pub fn next_view(&mut self) -> &'static str {
         if self.frozen.take().is_some() {
-            return if self.helmet { HELMET_CAM } else { self.view.name() };
+            return self.pick().name();
         }
-        if self.was_crashed && !self.helmet {
+        if self.was_crashed && !self.helmet && self.fixed.on.is_none() {
             return self.view.name();
         }
-        // The Helmet Cam comes after the game's last view.
-        if self.helmet {
-            self.helmet = false;
-        } else if self.view == View::User {
-            self.helmet = true;
-            return HELMET_CAM;
+        // The Helmet Cam comes after the game's last view, then the fixed
+        // cameras, then the game's first again.
+        self.set_pick(match self.pick() {
+            Pick::Game(View::User) => Pick::Helmet,
+            Pick::Game(v) => Pick::Game(v.next()),
+            Pick::Helmet => Pick::Fixed(Fixed::ALL[0]),
+            Pick::Fixed(f) => f.next().map_or(Pick::Game(View::Chase), Pick::Fixed),
+        });
+        self.pick().name()
+    }
+
+    /// The view the camera button (or F1) picked.
+    pub fn pick(&self) -> Pick {
+        match self.fixed.on {
+            _ if self.helmet => Pick::Helmet,
+            Some(f) => Pick::Fixed(f),
+            None => Pick::Game(self.view),
         }
-        self.set_view(self.view.next());
-        self.view.name()
+    }
+
+    /// Straight to a view.
+    pub fn set_pick(&mut self, pick: Pick) {
+        self.frozen = None;
+        self.helmet = pick == Pick::Helmet;
+        let was = self.fixed.on;
+        self.fixed.on = None;
+        match pick {
+            Pick::Game(v) => self.set_view(v),
+            Pick::Helmet => {}
+            Pick::Fixed(f) => {
+                // From another fixed one it goes on as it faced.
+                if was.is_none() {
+                    self.fixed = self.fixed.restart();
+                    // The game's own views start from the Chase Cam's
+                    // place (the Reverse Cam, a frozen camera).
+                    self.set_view(View::Chase);
+                }
+                self.fixed.on = Some(f);
+            }
+        }
     }
 
     /// F1: straight into the Helmet Cam, or back out to the view it came
@@ -467,7 +504,7 @@ impl Chase {
     pub fn toggle_helmet(&mut self) -> &'static str {
         self.frozen = None;
         self.helmet = !self.helmet;
-        if self.helmet { HELMET_CAM } else { self.view.name() }
+        self.pick().name()
     }
 
     /// Numpad 0 (0x466ad0's key 0x52): freezes the camera where it is, or
@@ -508,7 +545,7 @@ impl Chase {
 
     /// Numpad *: the view as it is now becomes the User Cam (0x4981d0).
     pub fn save_user(&mut self) {
-        if self.frozen.is_none() && self.held.is_none() && !self.helmet && !self.was_crashed {
+        if self.frozen.is_none() && self.held.is_none() && !self.helmet && self.fixed.on.is_none() && !self.was_crashed {
             self.user = Preset {
                 distance: self.distance,
                 elevation: self.pitch,
@@ -521,12 +558,17 @@ impl Chase {
     /// The view is from the rider's own eyes (Rider Cam or the Helmet
     /// Cam), so the rider's body and sign are left out.
     pub fn first_person(&self) -> bool {
-        self.frozen.is_none() && (self.helmet || self.view == View::Rider)
+        self.frozen.is_none() && (self.helmet || (self.view == View::Rider && self.fixed.on.is_none()))
     }
 
     /// Home and End: the field of view narrows or widens by 3° (10° to
     /// 109°, Camera +0x1e0, +0x1dc).
     pub fn zoom(&mut self, by: f32) {
+        if self.fixed.on == Some(Fixed::Mine) && !self.helmet {
+            let fov = self.fixed.mine.fov + by * mm2_physics::camera::FOV_STEP;
+            self.fixed.mine = crate::fixed_cam::Place { fov, ..self.fixed.mine }.kept();
+            return;
+        }
         let most = Self::MAX_FOV + wider().max(0.0);
         self.want_fov = (self.want_fov + by * mm2_physics::camera::FOV_STEP).clamp(10.0, most);
     }
@@ -542,6 +584,9 @@ impl Chase {
     pub fn fov(&self) -> f32 {
         if self.helmet && self.frozen.is_none() {
             return (self.fov + Self::HELMET_WIDER + self.speed_wider).min(120.0);
+        }
+        if self.fixed.on.is_some() && self.frozen.is_none() && self.held.is_none() {
+            return (self.fixed.place().fov + wider()).clamp(10.0, 120.0);
         }
         self.fov
     }
@@ -826,6 +871,23 @@ impl Chase {
             self.eye_ease = Some(eases(eye, self.ease_rate()));
             self.look_ease = eases(target, self.ease_rate());
             self.fov = self.fov_ease.update(self.want_fov, dt);
+            return (eye, target);
+        }
+
+        // The fixed cameras (the fork's) ride along with the bike; the held
+        // views are taken from them as from the game's own.
+        let held = (keys.reverse && (!crashed || self.held == Some(Held::Reverse)))
+            || (keys.thrill && (matches!(self.held, Some(Held::Thrill(_))) || (bike.airborne && bike.high && !crashed)));
+        if self.fixed.on.is_some() && !self.helmet && self.frozen.is_none() && !held {
+            if self.held.is_some() {
+                self.let_go();
+            }
+            (self.snap, self.settled, self.crash_view) = (false, false, false);
+            let (eye, target) = self.fixed.follow(bike, self.heading, head, terrain, dt);
+            self.eye_ease = Some(eases(eye, self.ease_rate()));
+            self.look_ease = eases(target, self.ease_rate());
+            self.fov = self.fov_ease.update(self.want_fov, dt);
+            (self.eye, self.target) = (eye, target);
             return (eye, target);
         }
 

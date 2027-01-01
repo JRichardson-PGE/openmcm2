@@ -300,6 +300,17 @@ particles and shadows, [ ] or PgUp/PgDn watch the other riders. In network
 races `/` opens chat. Alt+Enter (Option+Return on a Mac) switches full
 screen.
 
+**Fixed cameras.** The game's cameras fall back from the bike as it speeds
+up. After the Helmet Cam the camera views go on to three that don't: Fixed
+Close, Fixed Medium and Fixed Far stay the same distance behind at any
+speed, with the track ahead in view. The fourth, My Camera, is your own:
+pause with the pad's Menu button and press Y (or press K) to set it up. The
+right stick moves its height and turns it, the left stick its distance, the
+D-pad how far ahead it looks, and LB and RB start from a ready-made one; A
+keeps it, B puts it back. On the keyboard the arrows, Page Up and Down, Home
+and End and Tab do the same, with Enter to keep it. Each player in split
+screen has their own, and the profile remembers the views and My Camera.
+
 **Controllers.** Xbox and PlayStation pads and flight sticks work, as the
 original's DirectInput joystick did: the X axis steers, the Y axis leans,
 buttons 1 and 2 are gas and brake, 3 and 4 the stunts, and on a pad the

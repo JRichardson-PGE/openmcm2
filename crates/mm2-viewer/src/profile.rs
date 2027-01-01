@@ -620,6 +620,11 @@ impl Store {
         Some(p)
     }
 
+    /// Where a profile keeps the players' cameras (the fork's).
+    pub fn cameras(&self, name: &str) -> Option<PathBuf> {
+        (!name.is_empty()).then(|| self.profiles().join(name).join(crate::fixed_cam::Cameras::FILE))
+    }
+
     /// Writes a profile and its key map (`0x528bb0`), and remembers it
     /// as the last one used.
     pub fn save(&self, p: &Profile) -> std::io::Result<()> {
