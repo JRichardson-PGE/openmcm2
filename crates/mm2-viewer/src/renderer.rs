@@ -812,8 +812,8 @@ impl TerrainRenderer {
 
     /// Lays the detail texture over the terrain (0x50b140, 0x50b990): each
     /// texel is blended to the detail's colour by the detail's alpha, the
-    /// way the game's second texture stage does (BLENDTEXTUREALPHA). The
-    /// detail spans one terrain texture tile.
+    /// way the game's second texture stage does (BLENDTEXTUREALPHA). It
+    /// repeats every 12 terrain samples (`DETAIL_SAMPLES` in terrain.wgsl).
     pub fn set_detail(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, image: &mm2_formats::tga::Image) {
         self.detail = detail_view(device, queue, image);
         self.rebind(device);
