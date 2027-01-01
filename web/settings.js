@@ -115,6 +115,7 @@ export const EXTRAS = [
     { key: "air_brake", flag: "air-brake", label: "Air braking", about: "How much braking in the air shortens your flight. 0% is the original game. Laps go on the leaderboards only at 0%.", range: [0, 200, 10, "%"], off: 0 },
     { key: "clean_starts", flag: "clean-starts", label: "Cleaner starts", about: "The computer riders keep their order across the gate off the start, so fewer pile into each other." },
     { key: "forgiving_landings", flag: "forgiving-landings", label: "Forgiving landings", about: "Fewer crashes from landing a little crooked. The original game is strict. Laps don't go on the leaderboards while it's on." },
+    { key: "enable_flips", flag: "enable-flips", label: "Enable flips", about: "Lean too far forward or back in the air and the rider stays on. Keep leaning and the bike speeds up and flips right over, so you can land front flips and backflips. Landing upside down or on your head is still a crash. Laps don't go on the leaderboards while it's on." },
     { key: "one_lap", flag: "one-lap", label: "One-lap races", about: "National and Supercross races can be 1 lap long (the original starts at 2). A 1-lap race sends no leaderboard lap, as laps count from lap 2." },
   ]],
   ["Race display and camera", [

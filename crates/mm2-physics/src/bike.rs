@@ -158,6 +158,17 @@ const CRASH_DROP: f32 = 1000.0;
 /// within 20° of the ground's slope (sin) and leaned less than 30° (cos)
 /// on it, the bike takes this many times the speed lost in one step.
 const LEVEL_PITCH: f32 = 0.342;
+/// Enable flips (an option, not the game's). The game's lean turns the bike
+/// 0.83 rad/s in the air, 7.5 s for a whole flip, longer than any jump. Up
+/// to `FLIP_FROM` rad off level a held lean turns it as the game does;
+/// from there to `FLIP_FULL` it works up to `FLIP_BOOST` times as fast.
+/// Past `FLIP_COMMIT` it is a flip, and it keeps that speed until it has
+/// come round to `FLIP_FROM` again, where the rider has the game's own fine
+/// control for the landing.
+const FLIP_FROM: f32 = 0.349;
+const FLIP_FULL: f32 = 0.785;
+const FLIP_COMMIT: f32 = 1.309;
+const FLIP_BOOST: f32 = 5.0;
 const LEVEL_LEAN: f32 = 0.866;
 const FORGIVING: f32 = 2.5;
 /// How far the centre of mass keeps above the ground, the frame's
@@ -707,6 +718,12 @@ pub struct Bike {
     /// Forgiving landings (an option, not the game's): a hard landing
     /// roughly level on both wheels is not a crash; see [`FORGIVING`].
     pub forgiving_landings: bool,
+    /// Enable flips (an option, not the game's): nose straight up or down
+    /// or upside down in the air is no crash, and a held lean turns the
+    /// bike fast enough to come round ([`Bike::flip_boost`]).
+    pub flips: bool,
+    /// Past [`FLIP_COMMIT`] in this jump and not yet back near level.
+    flipping: bool,
     /// The Physics Studio's changes (an extra, not the game's), with the
     /// original physics only; [`crate::Tune::ORIGINAL`] changes nothing.
     pub tune: crate::Tune,
@@ -864,6 +881,8 @@ impl Bike {
             air_steer: 0.0,
             air_brake: 0.0,
             forgiving_landings: false,
+            flips: false,
+            flipping: false,
             tune: crate::Tune::ORIGINAL,
             on_course: true,
             reset_to: None,
@@ -2341,7 +2360,8 @@ impl Bike {
     /// bars yaw it, straight onto the angles; the flight path bends a
     /// little towards where the bike points; the roll rights itself.
     fn fly(&mut self, c: Controls, h: f32) {
-        let mut pitch = self.rider.1 * self.sliders.pitch * AIR_PITCH * h;
+        let boost = self.flip_boost(self.rider.1, self.forward(), self.up());
+        let mut pitch = self.rider.1 * self.sliders.pitch * AIR_PITCH * h * boost;
         let yaw = c.steer * AIR_YAW * h;
         // Only while the air pose is on (f_6fc), the rear 2 ft up.
         if self.air_pose && self.tyres[1].depth < -2.0 {
@@ -2392,9 +2412,10 @@ impl Bike {
         }
         // Self-righting: faster the longer the bike is up.
         let t = self.air_time;
-        let rate = (self.lean.abs() / h).min(t * t * t * 0.357_792);
+        let lean = self.air_roll(self.lean);
+        let rate = (lean.abs() / h).min(t * t * t * 0.357_792);
         let look = self.forward();
-        self.turn(look, (rate * h).copysign(self.lean), self.position);
+        self.turn(look, (rate * h).copysign(lean), self.position);
     }
 
     /// A riderless bike on the ground falls onto its side and lies there
@@ -2657,7 +2678,12 @@ impl Bike {
         if f.down && !r.down && tipping && (self.airborne || !self.air_pose) {
             return Some(Crash::Endo);
         }
-        if look.y.abs() > CRASH_VERTICAL || self.lean.abs() > CRASH_ROLL {
+        let over = if self.flips {
+            self.flip_lands_over(up, f.down || r.down)
+        } else {
+            look.y.abs() > CRASH_VERTICAL || self.lean.abs() > CRASH_ROLL
+        };
+        if over {
             return Some(Crash::Flipped);
         }
         // Leaned over against the ground (f_4b0), not the world: hard over
@@ -2675,6 +2701,46 @@ impl Bike {
             return Some(Crash::Impact);
         }
         None
+    }
+
+    /// How many times the game's own air pitch a lean of `lean` turns the
+    /// bike with [`Bike::flips`] on, its nose along `look` and its top
+    /// along `up`; 1 with it off.
+    fn flip_boost(&mut self, lean: f32, look: Vec3, up: Vec3) -> f32 {
+        if !self.flips || self.stunting {
+            return 1.0;
+        }
+        // How far the nose is from level, 0 to π: past straight up or down
+        // it is over half way to upside down.
+        let nose = look.y.clamp(-1.0, 1.0).asin();
+        let off = if up.y < 0.0 { std::f32::consts::PI - nose.abs() } else { nose.abs() };
+        if off > FLIP_COMMIT {
+            self.flipping = true;
+        } else if off < FLIP_FROM {
+            self.flipping = false;
+        }
+        // Leaning back (below 0) lifts the nose. Bringing it back toward
+        // level on an ordinary jump stays as the game has it.
+        if !self.flipping && lean * nose > 0.0 {
+            return 1.0;
+        }
+        let share = ((off - FLIP_FROM) / (FLIP_FULL - FLIP_FROM)).clamp(0.0, 1.0);
+        1.0 + (FLIP_BOOST - 1.0) * share
+    }
+
+    /// The roll the air rights: upside down in a flip that is how far the
+    /// bike tips off its back, or righting it would twist the flip into a
+    /// half roll.
+    fn air_roll(&self, roll: f32) -> f32 {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        if self.flips && roll.abs() > FRAC_PI_2 { roll - PI.copysign(roll) } else { roll }
+    }
+
+    /// With [`Bike::flips`] on, the bike is over only once a tyre touches
+    /// with its top past [`CRASH_ROLL`] from straight up. In the air it may
+    /// point any way; the rider hitting the ground is a crash of its own.
+    fn flip_lands_over(&self, up: Vec3, touching: bool) -> bool {
+        touching && up.y < CRASH_ROLL.cos()
     }
 
     /// Whether the bike meets the ground roughly level on both wheels:
@@ -3231,6 +3297,82 @@ mod tests {
         let back = pitch_after(-1.0);
         let forward = pitch_after(1.0);
         assert!(back > forward + 0.3, "back {back} forward {forward}");
+    }
+
+    /// Throws the bike up level at `up` ft/s, 50 ft/s forward, and leans
+    /// `lean` until it has turned `turn` rad; then leans the nose level.
+    /// Gives the crash, how far it turned and the most it leaned sideways.
+    fn flip(original: bool, flips: bool, lean: f32, turn: f32, up: f32) -> (Option<Crash>, f32, f32) {
+        let mut bike = Bike::new(&Flat, Vec3::ZERO, Vec3::Z);
+        bike.original = original;
+        bike.flips = flips;
+        // Straight down onto the flat is a hard landing; that isn't tested.
+        bike.crash_tolerance = 5.0;
+        ride(&mut bike, &Flat, Controls::default(), 3.5); // past the spawn guard
+        bike.set_state(Vec3::new(0.0, 3.0, 0.0) + COM, Vec3::new(0.0, up, 50.0), Mat3::IDENTITY, Vec3::ZERO, [0.0; 2]);
+        bike.airborne = true;
+        let (mut turned, mut tipped) = (0.0f32, 0.0f32);
+        for _ in 0..600 {
+            let was = bike.forward();
+            let c = if turned.abs() < turn { lean } else { (bike.pitch * 4.0).clamp(-1.0, 1.0) };
+            bike.step(&Flat, Controls { lean: c, ..Default::default() }, 1.0 / 60.0);
+            if bike.crash.is_some() || !bike.airborne {
+                break;
+            }
+            turned += was.cross(bike.forward()).dot(bike.rotation().x_axis).atan2(was.dot(bike.forward()));
+            tipped = tipped.max(bike.rotation().x_axis.y.abs());
+        }
+        for _ in 0..60 {
+            bike.step(&Flat, Controls::default(), 1.0 / 60.0);
+        }
+        (bike.crash.map(|c| c.0), turned, tipped)
+    }
+
+    #[test]
+    fn flips_go_right_round_and_land() {
+        let round = std::f32::consts::TAU;
+        for original in [true, false] {
+            for lean in [-1.0, 1.0] {
+                // The game throws the rider off with the nose straight up.
+                let (crash, turned, _) = flip(original, false, lean, 5.9, 50.0);
+                assert!(crash == Some(Crash::Flipped) && turned.abs() < 1.6, "{original} {lean}: {crash:?} {turned}");
+                // With flips on a 3 s jump goes right round and rides away.
+                let (crash, turned, tipped) = flip(original, true, lean, 5.9, 50.0);
+                assert_eq!(crash, None, "{original} {lean} turned {turned}");
+                assert!((turned.abs() - round).abs() < 0.35, "{original} {lean}: {turned}");
+                assert!(tipped < 0.05, "{original} {lean}: tipped sideways {tipped}");
+                // Coming down upside down is still a crash.
+                let (crash, turned, _) = flip(original, true, lean, 5.9, 20.0);
+                assert!(crash.is_some(), "{original} {lean}: landed after {turned}");
+            }
+        }
+    }
+
+    #[test]
+    fn flips_leave_ordinary_jumps_alone() {
+        // Up to 20° off level, and bringing the nose back from further, the
+        // lean turns the bike as the game does.
+        let mut bike = Bike::new(&Flat, Vec3::ZERO, Vec3::Z);
+        let at = |deg: f32| {
+            let a = deg.to_radians();
+            (Vec3::new(0.0, a.sin(), a.cos()), Vec3::new(0.0, a.cos(), -a.sin()))
+        };
+        for deg in [-20.0, 0.0, 20.0, 50.0, 90.0, 180.0] {
+            let (look, up) = at(deg);
+            assert_eq!(bike.flip_boost(-1.0, look, up), 1.0);
+        }
+        bike.flips = true;
+        for (deg, lean) in [(19.0, -1.0), (-19.0, 1.0), (60.0, 1.0), (-60.0, -1.0)] {
+            let (look, up) = at(deg);
+            assert_eq!(bike.flip_boost(lean, look, up), 1.0, "{deg} {lean}");
+        }
+        let (look, up) = at(70.0);
+        assert!(bike.flip_boost(-1.0, look, up) > 4.0);
+        // Once over, it keeps its speed coming round, until near level.
+        for (deg, fast) in [(100.0, true), (180.0, true), (-70.0, true), (-19.0, false), (-50.0, false)] {
+            let (look, up) = at(deg);
+            assert_eq!(bike.flip_boost(-1.0, look, up) > 1.5, fast, "{deg}");
+        }
     }
 
     #[test]

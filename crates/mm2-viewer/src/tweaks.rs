@@ -46,6 +46,9 @@ pub struct Tweaks {
     /// Hard landings level on both wheels don't crash
     /// (`--forgiving-landings`).
     pub forgiving_landings: bool,
+    /// Leaning too far forward or back in the air is no crash, and the
+    /// bike can flip right over (`--enable-flips`).
+    pub enable_flips: bool,
     /// Quiet while the window is in the background (`--mute-in-background`).
     pub mute_in_background: bool,
     /// Ctrl+P saves a screenshot (`--screenshot-key`).
@@ -90,6 +93,7 @@ impl Tweaks {
             one_lap: has("--one-lap"),
             kmh: has("--kmh"),
             forgiving_landings: has("--forgiving-landings"),
+            enable_flips: has("--enable-flips"),
             mute_in_background: has("--mute-in-background"),
             screenshot_key: has("--screenshot-key"),
             music: value("--music=").and_then(|n| n.parse::<u32>().ok()).map(|n| n.min(100)),
@@ -113,6 +117,7 @@ impl Tweaks {
         s.one_lap = self.one_lap;
         s.kmh = self.kmh;
         s.forgiving_landings = self.forgiving_landings;
+        s.enable_flips = self.enable_flips;
         s.mute_in_background = self.mute_in_background;
         s.screenshot_key = self.screenshot_key;
         if self.music.is_some() {
@@ -178,6 +183,7 @@ mod tests {
             vsync: false,
             show_fps: true,
             quick_get_up: true,
+            enable_flips: true,
             sharp_display: true,
             kmh: true,
             music: Some(35),
@@ -188,7 +194,7 @@ mod tests {
         let t = Tweaks::from_args(&args);
         assert_eq!(t.difficulty[2][0], 9);
         assert_eq!((t.air_steer, t.air_brake), (0, 150));
-        assert!(t.quick_get_up && t.modern_hud && t.kmh && !t.vsync && t.show_fps);
+        assert!(t.quick_get_up && t.enable_flips && t.modern_hud && t.kmh && !t.vsync && t.show_fps);
         assert_eq!((t.fov, t.vibration, t.music), (100, Some(Some(30)), Some(35)));
         let before = s.clone();
         t.into_settings(&mut s);

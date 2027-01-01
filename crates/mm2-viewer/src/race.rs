@@ -655,6 +655,10 @@ impl Bike {
     /// Along the bike, level.
     pub fn forward(&self) -> Vec3 {
         let f = match self {
+            // In a flip the nose points backward half the way round, which
+            // would swing the views round and move the lap probe back over
+            // the finish: the heading is square to the bike's sides.
+            Bike::Player(b) if b.flips && b.airborne && b.crash.is_none() => b.rotation().x_axis.cross(Vec3::Y),
             Bike::Player(b) => b.forward(),
             Bike::Computer(b) => match &b.wreck {
                 Some(w) => w.forward(),
@@ -898,6 +902,12 @@ impl Bike {
         // the place is. The last step's would turn the views from the
         // rider's head in 50 jerks a second: juddery at full lock.
         let (forward, velocity, speed) = match self {
+            // In a flip, as `forward` has it.
+            Bike::Player(b) if b.flips && airborne && !self.crashed() => {
+                let f = place.x_axis.truncate().cross(Vec3::Y).normalize_or(self.forward());
+                let v = b.drawn_velocity();
+                (f, v, v.dot(f))
+            }
             Bike::Player(b) => {
                 let f = place.z_axis.truncate();
                 let v = b.drawn_velocity();
@@ -935,6 +945,7 @@ impl Bike {
                 _ => true,
             },
             thrown_back: self.launched(),
+            flips: matches!(self, Bike::Player(b) if b.flips),
         }
     }
 
@@ -1575,6 +1586,8 @@ impl Racer {
                 bike.settle(ground);
                 // The launcher's Forgiving landings (not the game's).
                 bike.forgiving_landings = crate::tweaks::get().forgiving_landings;
+                // And its Enable flips.
+                bike.flips = crate::tweaks::get().enable_flips;
                 // The Physics Studio's setup, where the race allows it.
                 bike.tune = crate::studio::tune();
                 Bike::Player(Box::new(bike))
