@@ -6110,6 +6110,24 @@ fn menu_way(f: &mut frontend::Frontend, audio: &audio::Audio, at: (f32, f32), (s
 fn pad_type(f: &mut frontend::Frontend, what: menu_pad::Typing) {
     use menu_pad::Typing;
     let text = f.typing_text().unwrap_or_default();
+    // The rider's number: up and down count it one at a time, right and
+    // left ten (101 to 999, round again past either end), so the pad
+    // needn't spell it out.
+    if f.typing_plate() {
+        let by = match what {
+            Typing::Change(true) => 1,
+            Typing::Change(false) => -1,
+            Typing::Add => 10,
+            Typing::Remove => -10,
+        };
+        let now: i32 = text.trim().parse().unwrap_or(100);
+        let next = menu_pad::step_plate(now, by);
+        for _ in 0..text.chars().count() {
+            f.type_char('\u{8}');
+        }
+        next.to_string().chars().for_each(|c| f.type_char(c));
+        return;
+    }
     let ends = |f: &mut frontend::Frontend, c: char, len: usize| {
         f.typing_text().is_some_and(|t| t.chars().count() == len && t.ends_with(c))
     };
@@ -6800,9 +6818,15 @@ impl App {
                             Some(m) => *m,
                             None => joy(pad_device(&self.pads)).copied().unwrap_or_else(input::factory_pad),
                         };
+                        // Jake Richardson's bindings, with the extra on; off,
+                        // the game's own map and race keys.
+                        // Or set up on the Controller Setup screen.
+                        let own = tweaks::more().more_binds || p.binds.pad_setup;
+                        self.binds = if own { p.binds.clone() } else { binds::Binds::default() };
                         // A game pad gets buttons for the actions left on keys.
                         if pad_device(&self.pads) == 3 {
-                            self.pad_map = input::with_pad_extras(self.pad_map);
+                            let taken = if own { self.binds.buttons() } else { Vec::new() };
+                            self.pad_map = input::with_pad_extras(self.pad_map, &taken, tweaks::more().kahuna_click);
                         }
                         // For a player's log: the map the race reads.
                         eprintln!(
@@ -6813,9 +6837,6 @@ impl App {
                             self.pad_map
                         );
                         self.analog = p.controls.analog_axes;
-                        // Jake Richardson's bindings, with the extra on; off,
-                        // the game's own map and race keys.
-                        self.binds = if tweaks::more().more_binds { p.binds.clone() } else { binds::Binds::default() };
                         if let race::Bike::Player(b) = &mut r.racers[r.player].bike {
                             b.gas_gyro = p.controls.gas_gyro;
                             b.brake_gyro = p.controls.brake_gyro;

@@ -13,6 +13,7 @@
 use crate::fs;
 use mm2_formats::faoe;
 use mm2_formats::rs2;
+use mm2_formats::trx;
 use std::path::{Path, PathBuf};
 
 /// The add-on archives for the game archive `base` (`ECO.RES`) in the
@@ -151,7 +152,51 @@ pub fn with_addons(path: &Path, base: Vec<u8>) -> Vec<u8> {
             }
         }
     }
-    join(base, &packs)
+    let whole = join(base, &packs);
+    match res.parent().filter(|_| name.eq_ignore_ascii_case("BIKE.RES")) {
+        Some(game) => with_tricks(whole, &trick_files(game)),
+        None => whole,
+    }
+}
+
+/// The trick files (`.trx`) the launcher put in the game folder's
+/// `TRICKS`, in name order.
+fn trick_files(game: &Path) -> Vec<(String, Vec<u8>)> {
+    let Some(dir) = find_ci(game, "TRICKS") else { return Vec::new() };
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .map(|l| l.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("trx"))).collect())
+        .unwrap_or_default();
+    files.sort();
+    files.into_iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), fs::read(&p).ok()?))).collect()
+}
+
+/// `BIKE.RES`'s plain bytes `base` with the tricks' motions in place of
+/// its own. Unlike an add-on, a trick is there to replace: but only a
+/// motion the archive has, moving the same parts of the model. Of two
+/// tricks for one stunt the last by name wins. A trick's timing and
+/// points stay the game's (`Rider.mcf`'s), so only the look changes.
+fn with_tricks(base: Vec<u8>, tricks: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut new: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    for (name, bytes) in tricks {
+        match trx::motions(bytes) {
+            Ok(l) => new.extend(l.into_iter().map(|(n, d)| (n.to_ascii_lowercase(), d))),
+            Err(e) => eprintln!("trick {name}: {e}, left out"),
+        }
+    }
+    if new.is_empty() {
+        return base;
+    }
+    let Ok(own) = rs2::Archive::parse(&base) else { return base };
+    let files: Vec<(&str, &[u8])> = own
+        .entries()
+        .iter()
+        .map(|e| {
+            let stock = own.data(e);
+            let data = new.get(&e.name.to_ascii_lowercase()).filter(|d| trx::fits(d, stock)).map_or(stock, |d| d.as_slice());
+            (e.name.as_str(), data)
+        })
+        .collect();
+    rs2::build(&files)
 }
 
 #[cfg(test)]
@@ -179,6 +224,30 @@ mod tests {
         assert_eq!(arc.get("cactus.mdl"), Some(&b"cactus"[..]));
         assert_eq!(arc.entries().len(), 4);
         assert_eq!(join(base.clone(), &[]), base);
+    }
+
+    #[test]
+    fn a_trick_plays_in_place_of_its_stunt() {
+        let mot = |parts: u32, x: f32| {
+            let mut b = [1u32.to_le_bytes(), parts.to_le_bytes()].concat();
+            for p in 1..=parts {
+                b.push(p as u8);
+                b.extend([x; 9].iter().flat_map(|f| f.to_le_bytes()));
+            }
+            b
+        };
+        let base = rs2::build(&[("AirWalk.mot", &mot(2, 0.0)), ("NacNac.mot", &mot(2, 0.0)), ("Rider.mcf", b"stock")]);
+        let one = rs2::build(&[("Airwalk.mot", &mot(2, 1.0)), ("Rider.mcf", b"changed"), ("new.mot", &mot(2, 1.0))]);
+        let two = rs2::build(&[("airwalk.mot", &mot(2, 2.0)), ("nacnac.mot", &mot(1, 2.0))]);
+        let out = with_tricks(base.clone(), &[("1".into(), one), ("2".into(), two), ("bad".into(), b"junk".to_vec())]);
+        let a = rs2::Archive::parse(&out).unwrap();
+        // The later one wins; one for another model, and anything that
+        // isn't a motion the game has, is left out.
+        assert_eq!(a.get("AirWalk.mot"), Some(&mot(2, 2.0)[..]));
+        assert_eq!(a.get("NacNac.mot"), Some(&mot(2, 0.0)[..]));
+        assert_eq!(a.get("Rider.mcf"), Some(&b"stock"[..]));
+        assert_eq!(a.entries().len(), 3);
+        assert_eq!(with_tricks(base.clone(), &[]), base);
     }
 
     #[test]

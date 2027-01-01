@@ -9,6 +9,7 @@
 //! filling the window. Every button and slider explains itself on hover.
 
 mod ailap;
+mod packs;
 mod panel;
 mod share;
 pub mod view;
@@ -329,6 +330,11 @@ pub struct Builder {
     surface: Surface,
     paint_radius: f32,
     object: usize,
+    /// The object packs got in the launcher, and the pack and page of its
+    /// models shown.
+    packs: Vec<packs::Pack>,
+    pack: usize,
+    pack_page: usize,
     nature: NatureMode,
     line_mode: LineMode,
     /// Which page of the Land tool shows.
@@ -446,6 +452,9 @@ impl Builder {
             surface: Surface::Mud,
             paint_radius: 25.0,
             object: 1,
+            packs: packs::list(GAME.get().and_then(|g| g.as_deref())),
+            pack: 0,
+            pack_page: 0,
             nature: NatureMode::Plant,
             line_mode: LineMode::Draw,
             land_tab: 0,
@@ -3407,6 +3416,7 @@ impl Builder {
             self.ask_file(PickFor::Model);
         }
         *y += 26.0;
+        self.pack_options(p, input, y, left, col);
         let on = self.course.dress.edge_bales;
         if p.button(input, "bales", [left, *y, col, 20.0], if on { "Bales along the edges: on" } else { "Bales along the edges: off" }, "Lines both edges of the track with wrapped bales, as the stadiums do.", on) {
             self.remember();
@@ -3415,6 +3425,50 @@ impl Builder {
         }
         *y += 26.0;
         Self::note(p, y, left, col, &format!("{} placed. Objects face along the track when placed.", self.course.objects.len()));
+    }
+
+    /// The object packs got in the launcher: one pack's models at a time.
+    fn pack_options(&mut self, p: &mut Painter, input: &mut Input, y: &mut f32, left: f32, col: f32) {
+        const SHOWN: usize = 12;
+        if self.packs.is_empty() {
+            return;
+        }
+        self.pack = self.pack.min(self.packs.len() - 1);
+        let (name, models) = (self.packs[self.pack].name.clone(), self.packs[self.pack].models.len());
+        Self::heading(p, y, left, "DOWNLOADED OBJECTS");
+        let tip = "The object packs got on the launcher's Tracks page. Click for the next pack.";
+        if p.button(input, "pkprev", [left, *y, 22.0, 20.0], "<", "The pack before.", false) {
+            self.pack = (self.pack + self.packs.len() - 1) % self.packs.len();
+            self.pack_page = 0;
+        }
+        let label: String = name.chars().take(26).collect();
+        if p.button(input, "pknext", [left + 24.0, *y, col - 24.0, 20.0], &format!("{label} >"), tip, false) {
+            self.pack = (self.pack + 1) % self.packs.len();
+            self.pack_page = 0;
+        }
+        *y += 24.0;
+        let pages = models.div_ceil(SHOWN).max(1);
+        self.pack_page = self.pack_page.min(pages - 1);
+        let shown: Vec<PathBuf> = self.packs[self.pack].models.iter().skip(self.pack_page * SHOWN).take(SHOWN).cloned().collect();
+        let mut add = None;
+        for (k, path) in shown.iter().enumerate() {
+            let r = [left + (k % 2) as f32 * (col / 2.0 + 1.0), *y + (k / 2) as f32 * 20.0, col / 2.0 - 1.0, 18.0];
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let label: String = stem.chars().take(16).collect();
+            if p.button(input, &format!("pk{k}"), r, &label, &format!("{stem}, from {name}. Click to add it to this track, then click the ground to place it."), false) {
+                add = Some(path.clone());
+            }
+        }
+        *y += shown.len().div_ceil(2) as f32 * 20.0 + 4.0;
+        if pages > 1 {
+            if p.button(input, "pkmore", [left, *y, col, 18.0], &format!("More models ({} of {pages})", self.pack_page + 1), "The pack's next models.", false) {
+                self.pack_page = (self.pack_page + 1) % pages;
+            }
+            *y += 22.0;
+        }
+        if let Some(path) = add {
+            self.add_model(packs::files(&path));
+        }
     }
 
     /// The height map and the ground picture.

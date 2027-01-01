@@ -15,6 +15,7 @@ mod game;
 mod iso;
 mod library;
 mod look;
+mod objects;
 mod mm1_import;
 mod pad;
 mod settings;
@@ -22,8 +23,11 @@ mod shared;
 mod shortcut;
 mod steam;
 mod tracks;
+mod tricks;
 mod trucks;
+mod unpack;
 mod update;
+mod virtualdirt;
 
 use eframe::egui;
 use game::Source;
@@ -444,6 +448,8 @@ struct Tracks {
     classic_year: u16,
     classic_kind: usize,
     classic_search: String,
+    /// The stunts each added trick changes, by its address, read once.
+    stunts: std::collections::HashMap<String, String>,
 }
 
 /// A track's picture: on its way, there, or not to be had.
@@ -495,13 +501,13 @@ const AT_ONCE: usize = 3;
 impl Tracks {
     fn fetch(&mut self, page: u32) {
         let site = &tracks::SITES[self.site];
-        let query = match self.kind {
-            Some(k) => site.kinds[k].category.to_string(),
-            None => self.search.trim().to_string(),
+        let ask = match self.kind {
+            Some(k) => tracks::Ask::Kind(k),
+            None => tracks::Ask::Search(self.search.trim().to_string()),
         };
         let slot = Arc::new(Mutex::new(None));
         let s = slot.clone();
-        std::thread::spawn(move || *s.lock().unwrap() = Some(tracks::list(site, &query, page)));
+        std::thread::spawn(move || *s.lock().unwrap() = Some(tracks::list(site, ask, page)));
         self.page = page;
         self.error = None;
         self.fetching = Some(slot);
@@ -539,6 +545,7 @@ impl Tracks {
                 }
             }
             self.added = tracks::Added::load();
+            self.stunts.clear();
         }
         if let Some(f) = &self.popular_fetch {
             let got = f.lock().unwrap().take();
@@ -2315,6 +2322,7 @@ impl Launcher {
             tile(ui, &mut s.more.spawn_markers, "Practice spawn markers", "In Practice, M drops a marker where you stand, 1 to 9 puts you back on that marker, J on the next one, and Shift+M takes away the nearest. Each track keeps its own, and you can share them below. A session you jump in sends no laps to the leaderboards. Off is the original game.");
             tile(ui, &mut s.more.split_screen, "Split screen", "Off unless you turn it on. (For split screen with a choice of who rides and on what bike, use the Split Screen button on the game's Multiplayer menu instead: it needs no switch.) Single races (not network races or replays) are shared out on one screen: the keyboard and each game pad plugged in gets a rider of its own, up to four, taking the place of computer riders. With as many pads as players, the first player has the keyboard too. Each player rides with the first profile's bike and controls. Split screen races use the original look (no enhanced graphics), and their laps don't go on the leaderboards.");
             tile(ui, &mut s.more.split_keyboard_rider, "Split screen: keyboard gets its own rider", "On unless you turn it off. With the Split screen switch above, the keyboard gets a rider of its own. Off, only the game pads get riders and the keyboard works the first player's. (The Split Screen button on the game's Multiplayer menu doesn't need either switch: there each player presses START on their controller to join, or Space for the keyboard.)");
+            tile(ui, &mut s.more.kahuna_click, "Kahuna Dumpster on the left stick click", "On unless you turn it off. A game pad gets the Kahuna Dumpster (the bail that throws the rider off) on its left stick click, where the controls page leaves it on a key. Off, the click does nothing: pressing the stick in by accident no longer crashes you. It's for every split screen player too. To put the Kahuna Dumpster on another button instead, bind it on the game's Controls page.");
             tile(ui, &mut s.more.more_binds, "More control bindings", "Off unless you turn it on. The Controls page gets a second binding for each action, any key, button, stick direction or trigger works for any action, and the race keys (Change View, Helmet Cam, Quick Get-Up, Restart and the rest) can be changed. Off is the original game's Controls page and keys.");
             tile(ui, &mut s.one_lap, "One-lap races", "National and Supercross races can be 1 lap long (the original starts at 2). A 1-lap race sends no leaderboard lap, as laps count from lap 2.");
             look::note(ui, "Difficulty: in the game's Tweaks.", "The difficulty table is in the game: Options, Tweaks..., Difficulty... Most extras here are also in the game: Options, then Tweaks... at the bottom.");
@@ -3069,13 +3077,16 @@ impl Launcher {
         look::page_title(ui, "Tracks", "");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.label(look::weak("Player-made tracks and skins from "));
+            ui.label(look::weak("Player-made tracks, skins, objects and tricks from "));
             ui.hyperlink_to(site.name, site.home);
+            ui.label(look::weak(" and "));
+            let other = &tracks::SITES[(self.tracks.site + 1) % tracks::SITES.len()];
+            ui.hyperlink_to(other.name, other.home);
             ui.label(look::weak(", mods on "));
             ui.hyperlink_to("ModDB", MODDB).on_hover_text("Motocross Madness 2's page on ModDB: mods, tools and files players made.");
             ui.label(look::weak("."));
             ui.add_space(4.0);
-            look::info(ui, "Thousands of tracks and skins made by players, added to the game's own. Each one is downloaded only when you pick it (the popular ones from our own copy), and belongs to the player who made it. Added tracks show up in the game's track list for their event, with either graphics; skins on the (User Map) bike and the rider page.");
+            look::info(ui, "Thousands of tracks and skins made by players, added to the game's own. Each one is downloaded only when you pick it (the popular ones from our own copy), and belongs to the player who made it. Added tracks show up in the game's track list for their event, with either graphics; skins on the (User Map) bike and the rider page; objects in the Course Builder; tricks in place of the game's stunts.");
         });
         ui.add_space(8.0);
         self.mm1_card(ui, busy);
@@ -3107,13 +3118,23 @@ impl Launcher {
         let mut fetch = None;
         let mut add = None;
         let mut remove = None;
+        let mut own = Vec::new();
         popular_card(ui, t, &game, &mut remove);
         classics_card(ui, t, &game, &mut add, &mut remove);
         shared::card(ui, &mut t.shared, &server, &homes, viewer, args);
         // Skins are for the game's own bikes and riders.
         let mm2 = self.settings.game.clone().filter(|g| game::find_ci(g, "RES/BIKE.RES").is_some());
         library::card(ui, &mut t.library, &server, mm2.as_deref());
-        look::card(ui, look::icon::ICON_SEARCH, &format!("Browse {}", site.name), |ui| {
+        let skins = mm2.is_some();
+        look::card(ui, look::icon::ICON_SEARCH, "Browse track sites", |ui| {
+            let sites: Vec<_> = tracks::SITES.iter().enumerate().map(|(i, s)| look::Choice::new(i, s.name)).collect();
+            if let Some(i) = look::segmented(ui, t.site, &sites) {
+                // The other site's kinds are its own: start at its first.
+                t.site = i;
+                t.kind = Some(0);
+                t.listing = None;
+                fetch = Some(1);
+            }
             let kinds: Vec<_> = site.kinds.iter().enumerate().map(|(i, k)| look::Choice::new(Some(i), k.label)).collect();
             if let Some(k) = look::segmented(ui, t.kind, &kinds) {
                 t.kind = k;
@@ -3127,6 +3148,18 @@ impl Launcher {
                     fetch = Some(1);
                 }
             });
+            if t.kind.is_some_and(|k| tracks::SITES[t.site].kinds.get(k).is_some_and(|k| k.folder == tricks::FOLDER)) {
+                look::note(
+                    ui,
+                    "A trick plays in place of one of the game's stunts.",
+                    "Each one says which stunt it changes once it's added. Only how the stunt looks changes: its controls, timing and points stay the same, and Remove brings the game's own back. If two change the same stunt, the newest plays. Virtual Dirt lost its trick files, so these are the ones the Internet Archive saved. Got others? Add them from your own files.",
+                );
+                if ui.add_enabled(skins, egui::Button::new(look::with(look::icon::ICON_FOLDER_OPEN, "Add trick files..."))).on_hover_text("Tricks you already have: .trx files, or zips of them.").clicked() {
+                    for f in rfd::FileDialog::new().set_title("Tricks to add").add_filter("Tricks", &["trx", "TRX", "zip", "rar"]).pick_files().unwrap_or_default() {
+                        own.push(own_trick(format!("{}{}", tricks::OWN, f.display())));
+                    }
+                }
+            }
             let n = t.added.count(&game);
             if n > 0 {
                 ui.label(look::weak(format!("{n} added so far.")));
@@ -3143,9 +3176,12 @@ impl Launcher {
         }
         if let Some(listing) = &t.listing {
             if listing.tracks.is_empty() && t.fetching.is_none() {
-                ui.label("No tracks found.");
+                ui.label("Nothing found.");
             }
-            for track in &listing.tracks {
+            // The player's own trick files come first, to take out again.
+            let tricks_shown = listing.tracks.first().is_some_and(|x| x.folder == tricks::FOLDER) && t.page <= 1;
+            let mine: Vec<tracks::Track> = t.added.0.keys().chain(t.failed.keys()).filter(|u| tricks_shown && u.starts_with(tricks::OWN)).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().map(own_trick).collect();
+            for track in mine.iter().chain(&listing.tracks) {
                 egui::Frame::new().fill(look::CARD).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(10).inner_margin(12).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -3156,6 +3192,10 @@ impl Launcher {
                                 let kind = site.kinds.iter().find(|k| k.folder == track.folder).map_or("", |k| k.label);
                                 let by = if track.author.is_empty() { kind.to_string() } else { format!("{kind} · by {}", track.author) };
                                 ui.label(look::weak(by));
+                                if track.folder == tricks::FOLDER && t.added.has(&game, &track.url) {
+                                    let what = t.stunts.entry(track.url.clone()).or_insert_with(|| tricks::changes(&game, t.added.0.get(&track.url).map_or(&[], |f| f)).join(", "));
+                                    ui.label(look::weak(format!("· changes {what}")));
+                                }
                                 if let Some(p) = &track.picture {
                                     ui.hyperlink_to("picture", p);
                                 }
@@ -3174,13 +3214,15 @@ impl Launcher {
                                     remove = Some(vec![track.url.clone()]);
                                 }
                                 ui.label(egui::RichText::new(look::with(look::icon::ICON_CHECK_CIRCLE, "Added")).color(look::GOOD));
+                            } else if (tracks::is_skins(track.folder) || track.folder == tricks::FOLDER) && !skins {
+                                ui.label(look::weak("Needs your MM2 files")).on_hover_text("Skins and tricks are for the game's own bikes and riders (Play page).");
                             } else if track.can_add() {
                                 let b = egui::Button::new(egui::RichText::new(look::with(look::icon::ICON_DOWNLOAD, "Get")).color(look::ON_ACCENT)).fill(look::ACCENT);
                                 if ui.add(b).clicked() {
                                     add = Some(track.clone());
                                 }
                             } else {
-                                ui.hyperlink_to("Download page", site.home).on_hover_text("This one is a .rar archive, which the launcher can't unpack.");
+                                ui.hyperlink_to("Download page", site.home).on_hover_text("This one is a kind of archive the launcher can't unpack.");
                             }
                         });
                     });
@@ -3204,7 +3246,7 @@ impl Launcher {
         if let Some(page) = fetch {
             t.fetch(page);
         }
-        if let Some(track) = add {
+        for track in add.into_iter().chain(own) {
             t.failed.remove(&track.url);
             t.jobs.insert(track.url.clone(), tracks::add(track, homes.clone()));
         }
@@ -3217,6 +3259,12 @@ impl Launcher {
             t.added = tracks::Added::load();
         }
     }
+}
+
+/// A trick added from the player's own files, by its address.
+fn own_trick(url: String) -> tracks::Track {
+    let name = std::path::Path::new(url.trim_start_matches(tricks::OWN)).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    tracks::Track { name, author: "your own file".into(), url, picture: None, folder: tricks::FOLDER, mirror: None, sha256: None, laps: 0, size: 0, starter: false }
 }
 
 /// Motocross Madness 2's page on ModDB, for mods.
@@ -3948,6 +3996,47 @@ mod shots {
         let image = h.render().expect("render");
         let image = image::imageops::crop_imm(&image, 8, 8, width as u32, height as u32).to_image();
         image.save(format!("{dir}/tracks_classics.png")).expect("save");
+    }
+
+    /// The Tracks page browsing Virtual Dirt's objects, from
+    /// the real site with a stand-in game folder, drawn into
+    /// `MM2_SHOTS`.
+    #[test]
+    #[ignore]
+    fn virtualdirt_shot() {
+        let dir = std::env::var("MM2_SHOTS").expect("MM2_SHOTS: where to draw it");
+        let mut s = Settings::default();
+        s.game = Some(std::env::temp_dir());
+        s.more.leaderboard_url = String::new();
+        let mut l = Launcher::with(s, Err("built from source".into()));
+        l.page = Page::Tracks;
+        l.tracks.popular_error = Some("(not fetched in this picture)".into());
+        l.tracks.site = 1;
+        l.tracks.kind = Some(std::env::var("MM2_SHOT_KIND").ok().and_then(|k| k.parse().ok()).unwrap_or(5));
+        l.tracks.fetch(1);
+        let (width, height) = (1200.0, 2300.0);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([width + 16.0, height + 16.0])
+            .with_theme(egui::Theme::Light)
+            .with_context_setup(|ctx| look::apply(ctx))
+            .build_ui_state(|ui, l: &mut Launcher| l.draw(ui), l);
+        for _ in 0..100 {
+            h.step();
+            // The window does this each frame, not the drawing.
+            let ctx = h.ctx.clone();
+            h.state_mut().tracks.poll(&ctx);
+            if h.state().tracks.listing.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(h.state().tracks.listing.as_ref().is_some_and(|l| !l.tracks.is_empty()), "{:?}", h.state().tracks.error);
+        for _ in 0..5 {
+            h.step();
+        }
+        let image = h.render().expect("render");
+        let image = image::imageops::crop_imm(&image, 8, 8, width as u32, height as u32).to_image();
+        image.save(format!("{dir}/tracks_virtualdirt.png")).expect("save");
     }
 
     /// The Play page's starter set card for a Free Pack player, from the

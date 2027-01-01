@@ -36,7 +36,12 @@ pub fn parse(bytes: &[u8]) -> Result<Image> {
         return Err(Error::Corrupt("unsupported tga (only true colour)"));
     }
     let size = bpp as usize / 8;
-    let count = (width * height) as usize;
+    let count = width as usize * height as usize;
+    // A bogus size fails here instead of reserving gigabytes: a packet
+    // holds at most 128 pixels.
+    if count > bytes.len().saturating_mul(if kind == 10 { 128 } else { 1 }) {
+        return Err(Error::Corrupt("tga cut short"));
+    }
     let mut pixels = Vec::with_capacity(count);
     let pixel = |r: &mut Reader| -> Result<[u8; 4]> {
         let p = r.take(size, "tga pixel")?;

@@ -217,6 +217,8 @@ struct LocalPlayer {
     pad: Option<usize>,
     bike: usize,
     outfit: usize,
+    /// Their number (the first to join gets the profile's).
+    plate: u32,
 }
 
 /// Each split screen player's word for their controller.
@@ -434,7 +436,11 @@ impl Multi {
                 }
                 None => (self.game.bike, self.game.outfit),
             };
-            l.players.push(LocalPlayer { pad, bike, outfit });
+            // The others' numbers clear of the profile's.
+            let own = cx.user.profile.plate;
+            let k = l.players.len();
+            let plate = if k == 0 { own } else { 101 + ((own as usize + k * 111 - 101) % 899) as u32 };
+            l.players.push(LocalPlayer { pad, bike, outfit, plate });
             let k = l.players.len() - 1;
             let name = controller(pad, k);
             self.say(format!("{name} joined as rider {}.", k + 1));
@@ -520,16 +526,7 @@ impl Multi {
         let Some(track) = self.tracks(cx.ui, event).get(self.game.track).cloned() else {
             return Go::Stay;
         };
-        let plate = cx.user.profile.plate;
-        let rides: Vec<Option<Ride>> = players
-            .iter()
-            .enumerate()
-            .map(|(k, p)| {
-                // The others' numbers clear of the first player's.
-                let n = if k == 0 { plate } else { 100 + ((plate as usize + k * 111) % 899) as u32 };
-                self.ride_of(p.bike, p.outfit, n)
-            })
-            .collect();
+        let rides: Vec<Option<Ride>> = players.iter().map(|p| self.ride_of(p.bike, p.outfit, p.plate)).collect();
         let names = (0..players.len()).map(|k| self.local_name(cx, k)).collect();
         let g = &self.game;
         let humans = players.len() as u32;
@@ -1029,7 +1026,10 @@ impl Multi {
         d.enable("DDLEngineSize", own);
         d.enable("TxtEngineSize", own);
         d.enable("ButWrench", false);
-        d.set_text("EditPlateNumber", cx.user.profile.plate.to_string());
+        // In the Split Screen lobby, the number of the rider shown.
+        let plate = self.local.as_ref().and_then(|l| l.players.get(l.editing)).map_or(cx.user.profile.plate, |p| p.plate);
+        d.set_text("EditPlateNumber", plate.to_string());
+        d.set_tip("EditPlateNumber", crate::frontend::PLATE_TIP);
     }
 
     /// The Race Info page (`0x4521b0`): the last race's results.
@@ -1718,8 +1718,19 @@ impl Multi {
                 }
                 let plate = plate.clamp(101, 999);
                 page.set_text("EditPlateNumber", plate.to_string());
-                cx.user.profile.plate = plate;
-                cx.user.save();
+                // In the Split Screen lobby, the rider shown's; the first
+                // rider's is the profile's too.
+                let mut own = true;
+                if let Some(l) = &mut self.local {
+                    if let Some(p) = l.players.get_mut(l.editing) {
+                        p.plate = plate;
+                        own = l.editing == 0;
+                    }
+                }
+                if own {
+                    cx.user.profile.plate = plate;
+                    cx.user.save();
+                }
             }
             _ => {}
         }
@@ -1846,6 +1857,26 @@ impl Screen for Multi {
                 self.local_join(cx, None);
                 Go::Stay
             }
+            _ => Go::Stay,
+        }
+    }
+
+    // The options over the lobby take the pad's inputs for their
+    // Controls page and Controller Setup.
+    fn wants_pad(&self) -> bool {
+        matches!(&self.view, View::Lobby { sub: Some(s), .. } if s.wants_pad())
+    }
+
+    fn pad(&mut self, cx: &mut Cx, input: (i32, i32)) -> Go {
+        match &mut self.view {
+            View::Lobby { sub: Some(s), .. } => s.pad(cx, input),
+            _ => Go::Stay,
+        }
+    }
+
+    fn pad_bind(&mut self, cx: &mut Cx, bind: crate::binds::Bind) -> Go {
+        match &mut self.view {
+            View::Lobby { sub: Some(s), .. } => s.pad_bind(cx, bind),
             _ => Go::Stay,
         }
     }

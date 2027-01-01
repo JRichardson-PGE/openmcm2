@@ -209,6 +209,9 @@ pub struct Binds {
     /// The race keys changed from the factory's, in [`Extra::ALL`]'s
     /// order; none keeps the factory's.
     pub extra: [Option<Vec<Bind>>; Extra::ALL.len()],
+    /// Set up on the Controller Setup screen: these bindings count in
+    /// races with the More control bindings extra off too.
+    pub pad_setup: bool,
 }
 
 impl Binds {
@@ -244,6 +247,7 @@ impl Binds {
                         b.extra[i] = Some(list);
                     }
                 }
+                "setup" if k.eq_ignore_ascii_case("Used") => b.pad_setup = v.trim() == "1",
                 _ => {}
             }
         }
@@ -268,6 +272,9 @@ impl Binds {
                 let _ = write!(out, "{}={}\r\n", e.key(), v.join(","));
             }
         }
+        if self.pad_setup {
+            out.push_str("\r\n[Setup]\r\nUsed=1\r\n");
+        }
         out
     }
 
@@ -277,6 +284,18 @@ impl Binds {
     }
 
     /// The inputs a race key answers to.
+    /// The pad buttons the player bound here: the game's actions' and
+    /// the race keys they changed to (the factory's share the D-pad with the
+    /// game pad's extras, as before).
+    pub fn buttons(&self) -> Vec<i32> {
+        let mut all: Vec<Bind> = self.main.iter().chain(&self.second).flatten().copied().collect();
+        for (e, list) in Extra::ALL.iter().zip(&self.extra) {
+            let factory = e.factory();
+            all.extend(list.iter().flatten().filter(|b| !factory.contains(b)));
+        }
+        all.into_iter().filter_map(|b| if let Bind::Button(n) = b { Some(n) } else { None }).collect()
+    }
+
     pub fn extra(&self, e: Extra) -> Vec<Bind> {
         let i = Extra::ALL.iter().position(|&x| x == e).unwrap_or(0);
         self.extra[i].clone().unwrap_or_else(|| e.factory())

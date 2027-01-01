@@ -20,6 +20,9 @@ const IDENTITY: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
+/// The most levels of detail, and surfaces in one, a model may name.
+const MOST: usize = 4096;
+
 pub fn parse(bytes: &[u8]) -> Result<Model> {
     let text = String::from_utf8_lossy(bytes);
     let mut materials = Vec::new();
@@ -41,6 +44,9 @@ pub fn parse(bytes: &[u8]) -> Result<Model> {
             if let Some(rest) = name.strip_prefix("LOD ") {
                 let mut words = rest.split(" - ");
                 let lod: usize = words.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                if lod > MOST {
+                    return Err(Error::Corrupt("slt has too many LODs"));
+                }
                 while lods.len() <= lod {
                     lods.push(Lod {
                         surfaces: Vec::new(),
@@ -48,6 +54,9 @@ pub fn parse(bytes: &[u8]) -> Result<Model> {
                 }
                 if let Some(s) = words.next().and_then(|w| w.strip_prefix("Surface ")) {
                     let s: usize = s.parse().unwrap_or(0);
+                    if s > MOST {
+                        return Err(Error::Corrupt("slt has too many surfaces"));
+                    }
                     let surfaces = &mut lods[lod].surfaces;
                     while surfaces.len() <= s {
                         surfaces.push(Surface {
