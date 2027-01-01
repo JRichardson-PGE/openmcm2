@@ -18,10 +18,15 @@ use crate::ui::{Dlg, Event, Gfx, Ui};
 use mm2_formats::rs2;
 use std::path::Path;
 
+mod pad_setup;
+
 /// The More control bindings extra (off: the game's own Controls page).
 fn more_binds() -> bool {
     crate::tweaks::more().more_binds
 }
+
+/// The Controls page's last line, which opens Controller Setup.
+const SETUP_ROW: &str = ">> CONTROLLER SETUP (set up your pad)";
 
 /// The controls page's rows: the game's actions, then (with the More
 /// control bindings extra) a second binding for each and the race keys.
@@ -650,6 +655,8 @@ enum Sub {
     /// The Physics Studio, on or off, and its setup as it is now.
     Physics(Dlg, bool, mm2_settings::physics::Setup),
     Restore { dlg: Dlg, confirm: Option<MsgBox> },
+    /// The fork's Controller Setup, over the screen.
+    Pad(pad_setup::PadSetup),
 }
 
 pub struct Options {
@@ -813,6 +820,8 @@ impl Options {
                     }
                     actions.extend(Extra::ALL.iter().map(|e| e.label().to_string()));
                 }
+                // The fork's Controller Setup, last.
+                actions.push(SETUP_ROW.to_string());
                 d.set_items("ActionListBox", actions, 0);
                 if more_binds() {
                     d.set_tip(
@@ -1324,6 +1333,7 @@ impl Options {
                     || n.eq_ignore_ascii_case("MapKeyListBox") =>
             {
                 match self.listening {
+                    None if line == rows() => self.open_pad_setup(),
                     None => self.listen(cx.ui, line),
                     // The game's page: a click while it waits does nothing.
                     Some(_) if !more_binds() => {}
@@ -1978,6 +1988,8 @@ impl Screen for Options {
     fn layers(&mut self) -> Vec<&mut Dlg> {
         match &mut self.sub {
             Some(Sub::Advanced(d)) | Some(Sub::Tweaks(d, _)) | Some(Sub::Difficulty(d, _)) | Some(Sub::Physics(d, ..)) => vec![d],
+            // Worked by the pad and keys alone, drawn over the screen.
+            Some(Sub::Pad(_)) => Vec::new(),
             Some(Sub::Restore { dlg, confirm }) => {
                 let mut v = vec![&mut self.base];
                 if let Some((_, p)) = &mut self.page {
@@ -2029,6 +2041,7 @@ impl Screen for Options {
                 self.physics_event(cx, e);
                 return Go::Stay;
             }
+            Some(Sub::Pad(_)) => return Go::Stay,
             None => {}
         }
         if let Event::Clicked(n) = &e {
@@ -2074,6 +2087,7 @@ impl Screen for Options {
             Some(Sub::Tweaks(..)) => self.close_tweaks(),
             Some(Sub::Difficulty(..)) => self.close_difficulty(cx),
             Some(Sub::Physics(..)) => self.close_physics(cx),
+            Some(Sub::Pad(_)) => self.setup_escape(cx.ui),
             Some(Sub::Restore { confirm, .. }) => {
                 if confirm.is_some() {
                     *confirm = None;
@@ -2088,6 +2102,10 @@ impl Screen for Options {
     }
 
     fn key(&mut self, cx: &mut Cx, code: u32) -> Go {
+        if matches!(self.sub, Some(Sub::Pad(_))) {
+            self.setup_key(cx.ui, code);
+            return Go::Stay;
+        }
         if self.sub.is_none() && self.listening.is_some() {
             self.take_key(cx.ui, code);
         }
@@ -2095,10 +2113,14 @@ impl Screen for Options {
     }
 
     fn wants_pad(&self) -> bool {
-        self.sub.is_none() && self.listening.is_some()
+        matches!(self.sub, Some(Sub::Pad(_))) || self.sub.is_none() && self.listening.is_some()
     }
 
     fn pad(&mut self, cx: &mut Cx, input: (i32, i32)) -> Go {
+        if matches!(self.sub, Some(Sub::Pad(_))) {
+            self.setup_pad(cx.ui, input);
+            return Go::Stay;
+        }
         if self.sub.is_none() && self.listening.is_some_and(|l| l < ACTIONS) {
             self.take_input(cx.ui, input);
         }
@@ -2106,6 +2128,10 @@ impl Screen for Options {
     }
 
     fn pad_bind(&mut self, cx: &mut Cx, bind: Bind) -> Go {
+        if matches!(self.sub, Some(Sub::Pad(_))) {
+            self.setup_bind(cx.ui, bind);
+            return Go::Stay;
+        }
         let Some(line) = self.listening.filter(|_| self.sub.is_none() && more_binds()) else {
             return Go::Stay;
         };
@@ -2119,6 +2145,10 @@ impl Screen for Options {
     }
 
     fn tick(&mut self, cx: &mut Cx) -> Go {
+        if matches!(self.sub, Some(Sub::Pad(_))) {
+            self.setup_tick();
+            return Go::Stay;
+        }
         self.describe_tweak();
         self.describe_difficulty();
         self.describe_physics();
@@ -2136,6 +2166,16 @@ impl Screen for Options {
     }
 
     fn draw(&mut self, ui: &mut Ui, gfx: &mut Gfx, now: f32) {
+        if matches!(self.sub, Some(Sub::Pad(_))) {
+            self.base.tick(now);
+            self.base.draw(ui, gfx, now);
+            if let Some((_, p)) = &mut self.page {
+                p.tick(now);
+                p.draw(ui, gfx, now);
+            }
+            self.draw_pad_setup(ui, gfx);
+            return;
+        }
         for d in self.layers() {
             d.tick(now);
             d.draw(ui, gfx, now);

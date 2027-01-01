@@ -1214,6 +1214,26 @@ impl Screen for Pro {
         }
     }
 
+    // The options over the screen take the pad's inputs for their
+    // Controls page and Controller Setup.
+    fn wants_pad(&self) -> bool {
+        self.sub.as_ref().is_some_and(|s| s.wants_pad())
+    }
+
+    fn pad(&mut self, cx: &mut Cx, input: (i32, i32)) -> Go {
+        match &mut self.sub {
+            Some(s) => s.pad(cx, input),
+            None => Go::Stay,
+        }
+    }
+
+    fn pad_bind(&mut self, cx: &mut Cx, bind: crate::binds::Bind) -> Go {
+        match &mut self.sub {
+            Some(s) => s.pad_bind(cx, bind),
+            None => Go::Stay,
+        }
+    }
+
     fn tick(&mut self, cx: &mut Cx) -> Go {
         match &mut self.sub {
             Some(s) => s.tick(cx),
