@@ -51,10 +51,10 @@ const NEXTGEN_SHAFTS: f32 = 1.5;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct FsrGlobals {
-    input: [f32; 4],
-    output: [f32; 4],
-    sharp: [f32; 4],
+pub(crate) struct FsrGlobals {
+    pub input: [f32; 4],
+    pub output: [f32; 4],
+    pub sharp: [f32; 4],
 }
 
 /// FSR's own targets, made only while it is on: the finished scene at its
@@ -298,7 +298,7 @@ pub struct Post {
     targets: Option<Targets>,
 }
 
-fn pipeline(
+pub(crate) fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     entry: &str,
@@ -784,7 +784,8 @@ impl Post {
         // anti-aliased; supersampled, the plain shrink.
         // SGSR in place of FSR 1's two passes: drawn smaller, without
         // temporal anti-aliasing (which rebuilds at the screen's size).
-        let sgsr = showing.is_some_and(|e| e.sgsr) && taa.is_none() && t.size != screen && t.size.0 <= t.output.0;
+        // The original look drawn smaller (crate::stretch) is stretched so too.
+        let sgsr = showing.is_none_or(|e| e.sgsr) && taa.is_none() && t.size != screen && t.size.0 <= t.output.0;
         let fsr = t.fsr.as_ref().filter(|_| (sgsr || showing.is_some_and(|e| e.fsr)) && t.size.0 <= t.output.0 && (taa.is_some() || t.size != screen));
         let sgsr = sgsr && fsr.is_some();
         let to_view = |v: glam::Vec3| (screen_fx.view * v.extend(0.0)).truncate().normalize_or_zero();

@@ -272,6 +272,8 @@ pub struct TerrainRenderer {
     night_banks: Vec<(Vec3, f32, f32)>,
     /// Rivers' water (crate::water), on tracks that have them.
     water: Option<crate::water::WaterRenderer>,
+    /// The original look drawn smaller and stretched, made when first asked.
+    stretch: Option<crate::stretch::Stretch>,
 }
 
 /// A stadium's lamps at night where its track lists none: its roof's
@@ -794,6 +796,7 @@ impl TerrainRenderer {
             night_listed: None,
             night_banks,
             water: None,
+            stretch: None,
         }
     }
 
@@ -1234,37 +1237,10 @@ impl TerrainRenderer {
             }
             e
         });
-        if self.enhanced.is_none()
-            && self
-                .depth
-                .as_ref()
-                .is_none_or(|d| (d.1, d.2) != (width, height))
-        {
-            let depth = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("depth"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            // The last one's memory back at once, in a browser too
-            // (crate::gpu_free): a browser's picture changes size while racing.
-            let mut held = crate::gpu_free::Held::default();
-            let depth = held.texture(depth);
-            self.depth = Some((depth.create_view(&Default::default()), width, height));
-            self.depth_held = held;
-        }
         let aspect = width as f32 / height.max(1) as f32;
         // The size the enhanced scene is drawn at, before it is stretched
         // over the screen.
-        let scene = showing.map_or((width, height), |e| {
+        let scene = showing.map_or_else(|| crate::stretch::scene_size((width, height)), |e| {
             let size = e.scene_size((width, height));
             if !e.dynamic {
                 return size;
@@ -1285,9 +1261,36 @@ impl TerrainRenderer {
             crate::dynres::set_room(room);
             crate::dynres::scaled(size, (width, height))
         });
+        if self.enhanced.is_none()
+            && self
+                .depth
+                .as_ref()
+                .is_none_or(|d| (d.1, d.2) != scene)
+        {
+            let depth = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("depth"),
+                size: wgpu::Extent3d {
+                    width: scene.0,
+                    height: scene.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            // The last one's memory back at once, in a browser too
+            // (crate::gpu_free): a browser's picture changes size while racing.
+            let mut held = crate::gpu_free::Held::default();
+            let depth = held.texture(depth);
+            self.depth = Some((depth.create_view(&Default::default()), scene.0, scene.1));
+            self.depth_held = held;
+        }
         if let Some(e) = &mut self.enhanced {
             // FSR's targets made while it would be drawn.
-            e.post.fsr_wanted = showing.is_some_and(|s| s.fsr || (s.sgsr && !s.taa)) && (scene != (width, height) || showing.is_some_and(|s| s.taa)) && scene.0 <= width;
+            e.post.fsr_wanted = showing.is_none_or(|s| s.fsr || (s.sgsr && !s.taa)) && (scene != (width, height) || showing.is_some_and(|s| s.taa)) && scene.0 <= width;
             e.post.dlssg_wanted = self.dlssg_wanted;
             e.post.smaa(device, queue, showing.is_some_and(|s| s.smaa), (width, height));
         }
@@ -1895,13 +1898,18 @@ impl TerrainRenderer {
             drop(pass);
         }
         mark!(self.gpu_timer, &mut encoder, "sun cascades");
+        // The original look drawn smaller than its picture, when asked.
+        let small = (self.enhanced.is_none() && scene != (width, height)).then(|| {
+            let format = self.scene_format;
+            self.stretch.get_or_insert_with(|| crate::stretch::Stretch::new(device, format)).scene(device, scene)
+        });
         {
             let (colour, resolve, depth, store) = match &mut self.enhanced {
                 Some(e) => {
                     let (colour, resolve, depth) = e.post.scene(device, scene, (width, height));
                     (colour, resolve, depth, wgpu::StoreOp::Store)
                 }
-                None => (target, None, &self.depth.as_ref().unwrap().0, wgpu::StoreOp::Discard),
+                None => (small.as_ref().unwrap_or(target), None, &self.depth.as_ref().unwrap().0, wgpu::StoreOp::Discard),
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("terrain"),
@@ -2002,7 +2010,7 @@ impl TerrainRenderer {
             // hidden. What is laid over it after (water, dust, particles) is
             // laid over the same colours.
             if let Some(sky) = self.sky.as_ref().filter(|_| self.sky_on) {
-                let (w, h) = if self.enhanced.is_some() { scene } else { (width, height) };
+                let (w, h) = scene;
                 pass.set_viewport(0.0, 0.0, w as f32, h as f32, 1.0, 1.0);
                 match shared {
                     Some((group, ..)) => sky.draw_enhanced(&mut pass, group, real_sky),
@@ -2040,6 +2048,10 @@ impl TerrainRenderer {
             }
         }
         mark!(self.gpu_timer, &mut encoder, "scene: rain, resolve");
+        if let Some(s) = self.stretch.as_ref().filter(|_| small.is_some()) {
+            s.finish(queue, &mut encoder, target, (width, height));
+            mark!(self.gpu_timer, &mut encoder, "stretch");
+        }
         // The moving models' motion on screen, for the anti-aliasing and/or DLSS-G.
         if let (Some(e), Some(objects), Some(t)) = (&self.enhanced, &self.objects, motion_frame) {
             if let Some((motion, depth)) = e.post.motion() {

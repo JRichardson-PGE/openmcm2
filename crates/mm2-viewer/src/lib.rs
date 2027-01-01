@@ -16,6 +16,7 @@
 //! mm2-viewer ... --enhanced=raytracing     // ray-traced shadows and reflections, where the GPU can
 //! mm2-viewer ... --fullscreen [--no-vsync]  // or Alt+Enter while playing
 //! mm2-viewer ... --opengl                  // draw with OpenGL, for GPUs without Vulkan
+//! mm2-viewer ... --original-res=N         // the original look's 3D drawn at N% of the screen each way (0: follows the frame rate)
 //! mm2-viewer ... --show-fps                // or F2: the frame rate in the title and terminal
 //! mm2-viewer ... --centred-display         // ultrawide: the race display in a 16:9 middle
 //! mm2-viewer ... --modern-hud             // crisp see-through speedometer, panel and radar
@@ -141,6 +142,7 @@ mod hud;
 mod input;
 mod binds;
 mod split;
+mod stretch;
 #[cfg(feature = "pads")]
 mod pad;
 mod morph;
@@ -5890,6 +5892,8 @@ struct App {
     pace: pace::Pace,
     /// Dynamic resolution's governor (`dynres`), while racing.
     dynres: dynres::Governor,
+    /// The original look's own (its "3D resolution" on Auto).
+    original_res: stretch::Auto,
     /// In a browser, the whole picture's size while racing (`dynres::Picture`).
     picture: dynres::Picture,
     /// The screen's beat, s, and when it was last asked for.
@@ -6256,6 +6260,7 @@ impl App {
             last: Instant::now(),
             pace: pace::Pace::default(),
             dynres: dynres::Governor::default(),
+            original_res: stretch::Auto::default(),
             picture: dynres::Picture::default(),
             beat: (None, None),
             fps: tweaks::get().show_fps.then(|| (Instant::now(), 0, 0.0)),
@@ -10413,7 +10418,12 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         let cap = 0;
         let free = if cap > 0 { 1.0 / cap as f32 } else { 1.0 / 60.0 };
-        let wanted = if tweaks::get().vsync { self.beat.1.unwrap_or(0.0).max(1.0 / 60.0) } else { free };
+        // A cap slower than the screen's beat is no lateness.
+        let wanted = if tweaks::get().vsync {
+            self.beat.1.unwrap_or(0.0).max(1.0 / 60.0).max(if cap > 0 { free } else { 0.0 })
+        } else {
+            free
+        };
         let racing = self.track.is_some() && self.loading.is_none();
         let governing = racing && self.trailer.is_none() && graphics::showing().is_some_and(|e| e.dynamic);
         // In a browser, the whole picture too, in either look.
@@ -10427,6 +10437,12 @@ impl App {
         } else if self.track.is_none() {
             self.dynres = dynres::Governor::default();
             dynres::reset();
+        }
+        // The original look's, on Auto (split screen's too).
+        if self.track.is_none() {
+            self.original_res.reset();
+        } else if stretch::auto() && racing && self.trailer.is_none() && graphics::showing().is_none() {
+            self.original_res.frame(elapsed, wanted);
         }
         self.poll_pads(dt);
         frame_log("riding");

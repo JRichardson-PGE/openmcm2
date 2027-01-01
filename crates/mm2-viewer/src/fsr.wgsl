@@ -253,12 +253,16 @@ fn sgsr_weight(dx: f32, dy: f32, c: f32, spread: f32) -> vec2<f32> {
     return vec2<f32>(w, w * c);
 }
 
-fn sgsr_g(base: vec2<i32>, x: i32, y: i32) -> f32 {
-    return tap(base + vec2<i32>(x, y)).g;
+// A texel in gamma 2; `linear` when the input holds linear light.
+fn sgsr_tap(p: vec2<i32>, linear: bool) -> vec3<f32> {
+    let c = tap(p);
+    if (linear) {
+        return sqrt(c);
+    }
+    return c;
 }
 
-@fragment
-fn fs_sgsr(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+fn sgsr(at: vec4<f32>, linear: bool) -> vec4<f32> {
     // The pixel's place in the input's texels (their centres at k + 0.5),
     // the texel up and left of it, and how far past that it lies.
     let p = at.xy * fsr.input.xy * fsr.output.zw;
@@ -266,10 +270,10 @@ fn fs_sgsr(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let base = vec2<i32>(fb);
     let pl = p - 0.5 - fb;
     // The bilinear stretch, from the four texels round it.
-    let c00 = tap(base);
-    let c10 = tap(base + vec2<i32>(1, 0));
-    let c01 = tap(base + vec2<i32>(0, 1));
-    let c11 = tap(base + vec2<i32>(1, 1));
+    let c00 = sgsr_tap(base, linear);
+    let c10 = sgsr_tap(base + vec2<i32>(1, 0), linear);
+    let c01 = sgsr_tap(base + vec2<i32>(0, 1), linear);
+    let c11 = sgsr_tap(base + vec2<i32>(1, 1), linear);
     var colour = mix(mix(c00, c10, pl.x), mix(c01, c11, pl.x), pl.y);
     // SGSR's names: left.y the texel below the corner, left.z the corner.
     let ly = c01.g;
@@ -279,9 +283,9 @@ fn fs_sgsr(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         let rx = c11.g;
         let rw = c10.g;
         let mean = (ly + lz + rx + rw) * 0.25;
-        let left = vec4<f32>(sgsr_g(base, -1, 1), ly, lz, sgsr_g(base, -1, 0)) - mean;
-        let right = vec4<f32>(rx, sgsr_g(base, 2, 1), sgsr_g(base, 2, 0), rw) - mean;
-        let ud = vec4<f32>(sgsr_g(base, 0, -1), sgsr_g(base, 1, -1), sgsr_g(base, 1, 2), sgsr_g(base, 0, 2)) - mean;
+        let left = vec4<f32>(sgsr_tap(base + vec2<i32>(-1, 1), linear).g, ly, lz, sgsr_tap(base + vec2<i32>(-1, 0), linear).g) - mean;
+        let right = vec4<f32>(rx, sgsr_tap(base + vec2<i32>(2, 1), linear).g, sgsr_tap(base + vec2<i32>(2, 0), linear).g, rw) - mean;
+        let ud = vec4<f32>(sgsr_tap(base + vec2<i32>(0, -1), linear).g, sgsr_tap(base + vec2<i32>(1, -1), linear).g, sgsr_tap(base + vec2<i32>(1, 2), linear).g, sgsr_tap(base + vec2<i32>(0, 2), linear).g) - mean;
         let cw = colour.g - mean;
         let sum = abs(left.x) + abs(left.y) + abs(left.z) + abs(left.w)
             + abs(right.x) + abs(right.y) + abs(right.z) + abs(right.w)
@@ -308,4 +312,15 @@ fn fs_sgsr(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // Out of gamma 2, as RCAS does.
     return vec4<f32>(colour * colour, 1.0);
+}
+
+@fragment
+fn fs_sgsr(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return sgsr(at, false);
+}
+
+// The same from a picture read as linear light (stretch.rs).
+@fragment
+fn fs_sgsr_linear(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return sgsr(at, true);
 }

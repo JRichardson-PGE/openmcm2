@@ -12,7 +12,7 @@ pub const KIND: &str = "SETS";
 
 /// The `launcher.ini` keys a code carries, by number: only ever add to
 /// the end, so older codes keep reading. The rest (the game's folder,
-/// window and screen, VSync, frame cap, OpenGL, updates, the internet
+/// window and screen, VSync, frame cap, the original look's 3D size, OpenGL, updates, the internet
 /// choices, the packs and intro video) stay the player's own.
 const KEYS: [&str; 93] = [
     "enhanced", "auto_quality", "quality", "antialiasing", "resolution", "time", "weather", "detail",

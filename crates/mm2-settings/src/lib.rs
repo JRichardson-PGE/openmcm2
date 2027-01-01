@@ -537,6 +537,10 @@ pub struct More {
     pub fps_cap: u32,
     /// Smoother edges after the picture is drawn (`--fxaa`).
     pub fxaa: bool,
+    /// How big the original look's 3D scene is drawn, % of the screen each
+    /// way (`--original-res=N`): 100 all of it, 0 following the frame rate.
+    /// Split screen's too. The enhanced look has its own (`resolution`).
+    pub original_res: u32,
     /// Sharpening, % (`--sharpen=N`).
     pub sharpen: u32,
     /// Riders on the gate in a single race, 0 for the game's own count
@@ -678,6 +682,7 @@ impl Default for More {
             gyro_steer: 0,
             fps_cap: 0,
             fxaa: false,
+            original_res: 100,
             sharpen: 0,
             riders: 0,
             leaderboards: true,
@@ -714,6 +719,19 @@ impl Default for More {
     }
 }
 
+/// The original look's 3D sizes the launcher offers, % of the screen each
+/// way ([`More::original_res`]), and what it calls them.
+pub const ORIGINAL_RES: [(u32, &str); 6] = [(100, "Full"), (0, "Auto"), (85, "85%"), (75, "75%"), (67, "67%"), (50, "50%")];
+
+/// An `original_res=`: 0 for Auto, else 50 to 100; anything else, all of it.
+fn original_res(v: &str) -> u32 {
+    match v.parse::<u32>() {
+        Ok(0) => 0,
+        Ok(n) => n.clamp(50, 100),
+        Err(_) => 100,
+    }
+}
+
 impl More {
     /// Reads one `key=value` line; false if it isn't one of these.
     fn read(&mut self, k: &str, v: &str) -> bool {
@@ -731,6 +749,7 @@ impl More {
             "fps_cap" => self.fps_cap = n(500, 0),
             "fxaa" => self.fxaa = yes,
             "sharpen" => self.sharpen = n(100, 0),
+            "original_res" => self.original_res = original_res(v),
             // The Helmet Cam was an extra until 0.5.4; it is always there now.
             "helmet_cam" => {}
             "riders" => self.riders = n(RIDERS_MOST, 0),
@@ -782,7 +801,7 @@ impl More {
     fn text(&self) -> String {
         let b = |v: bool| if v { "1" } else { "0" };
         format!(
-            "own_skins={}\nall_gear={}\ntrack_filter={}\npad_dead_zone={}\npad_sensitivity={}\npad_smoothing={}\npad_curve={}\ngyro_steer={}\nfps_cap={}\nfxaa={}\nsharpen={}\nriders={}\nleaderboards={}\nleaderboard_url={}\nlobby_downloads={}\nlist_races={}\noriginal_lan={}\nshare_playtime={}\nbuilder_menu={}\nfreshen_sounds={}\ndrive_vehicles={}\nonline_ghosts={}\nwhistle={}\nphoto_mode={}\nbig_head={}\nreplay_editor={}\ncut_content={}\ndemo_tracks={}\nfree_tracks={}\nphysics_studio={}\nphysics={}\nintro_video={}\nmm1_folder={}\nown_ai_riders={}\nspawn_markers={}\nsplit_screen={}\ndakar={}\nmore_binds={}\nmonster_trucks={}\nbike_rivals={}\nmtm2_folder={}\nsplit_keyboard_rider={}\n",
+            "own_skins={}\nall_gear={}\ntrack_filter={}\npad_dead_zone={}\npad_sensitivity={}\npad_smoothing={}\npad_curve={}\ngyro_steer={}\nfps_cap={}\nfxaa={}\nsharpen={}\nriders={}\nleaderboards={}\nleaderboard_url={}\nlobby_downloads={}\nlist_races={}\noriginal_lan={}\nshare_playtime={}\nbuilder_menu={}\nfreshen_sounds={}\ndrive_vehicles={}\nonline_ghosts={}\nwhistle={}\nphoto_mode={}\nbig_head={}\nreplay_editor={}\ncut_content={}\ndemo_tracks={}\nfree_tracks={}\nphysics_studio={}\nphysics={}\nintro_video={}\nmm1_folder={}\nown_ai_riders={}\nspawn_markers={}\nsplit_screen={}\ndakar={}\nmore_binds={}\nmonster_trucks={}\nbike_rivals={}\nmtm2_folder={}\nsplit_keyboard_rider={}\noriginal_res={}\n",
             b(self.own_skins),
             b(self.all_gear),
             b(self.track_filter),
@@ -825,6 +844,7 @@ impl More {
             b(self.bike_rivals),
             self.mtm2_folder,
             b(self.split_keyboard_rider),
+            self.original_res,
         )
     }
 
@@ -875,6 +895,7 @@ impl More {
             (self.gyro_steer, d.gyro_steer, "--gyro-steer"),
             (self.fps_cap, d.fps_cap, "--fps-cap"),
             (self.sharpen, d.sharpen, "--sharpen"),
+            (self.original_res, d.original_res, "--original-res"),
             (self.riders, d.riders, "--gate-riders"),
         ] {
             if v != dv {
@@ -958,6 +979,7 @@ impl More {
             ("--gyro-steer", "gyro_steer"),
             ("--fps-cap", "fps_cap"),
             ("--sharpen", "sharpen"),
+            ("--original-res", "original_res"),
             ("--gate-riders", "riders"),
             ("--leaderboard-url", "leaderboard_url"),
             ("--intro-video", "intro_video"),
@@ -1694,6 +1716,7 @@ mod tests {
             gyro_steer: 30,
             fps_cap: 144,
             fxaa: true,
+            original_res: 67,
             sharpen: 40,
             riders: 20,
             leaderboards: false,
