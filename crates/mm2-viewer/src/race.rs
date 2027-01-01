@@ -3305,6 +3305,12 @@ impl Race {
         }
     }
 
+    /// A stunt session or a tag game: riders go where they like, and a
+    /// course, if there is one, only guides the computer riders.
+    pub fn free_riding(&self) -> bool {
+        self.stunt_event || self.tag.is_some()
+    }
+
     pub fn gate_down(&self) -> bool {
         self.time >= self.lead
     }
@@ -3359,6 +3365,10 @@ impl Race {
             let mut shells: Vec<Option<mm2_physics::collision::Solid>> =
                 (0..self.racers.len()).map(|i| if self.away(i) || self.racers[i].carried.is_some() { None } else { shell(&self.racers[i]) }).collect();
             let humans = self.humans();
+            // In a tag game or a stunt session a course (the free
+            // pack's) only guides the computer riders: no laps, and a
+            // crash gets the rider up where the wreck lies.
+            let free = self.free_riding();
             let watching: Vec<Vec3> = humans.iter().map(|&h| self.racers[h].bike.position()).collect();
             if let Some(d) = &self.dakar {
                 for (i, r) in self.racers.iter_mut().enumerate() {
@@ -3488,7 +3498,7 @@ impl Race {
                             // spot before each step, not once a frame, so a
                             // crash late in a frame of several steps comes
                             // back to the same place at any frame rate.
-                            let spot = self.course.as_ref().filter(|_| self.gates.is_empty() && self.wreck_reset);
+                            let spot = self.course.as_ref().filter(|_| self.gates.is_empty() && self.wreck_reset && !free);
                             let (upright_target, target) = (&mut r.upright_target, r.target);
                             c = b.step_each(
                                 ground,
@@ -3568,9 +3578,6 @@ impl Race {
                     r.timing.tick(step, true);
                 }
                 let laps = !self.gates.is_empty() || self.stunt_event;
-                // In a tag game or a stunt session a course (the free
-                // pack's) only guides the computer riders: no laps.
-                let free = self.tag.is_some() || self.stunt_event;
                 if let Some(course) = &self.course {
                     if racing {
                         r.track(course, clock, self.laps, laps || free);
@@ -3650,7 +3657,7 @@ impl Race {
                         Bike::Player(b) => Some(b.upright_at),
                         _ => (!crashed).then(|| r.bike.position()),
                     };
-                    let upright = upright.filter(|_| self.gates.is_empty() && (self.wreck_reset || !humans.contains(&i)));
+                    let upright = upright.filter(|_| self.gates.is_empty() && (!humans.contains(&i) || (self.wreck_reset && !free)));
                     if let Some(at) = upright {
                         // The player's target follows the upright spot, not
                         // the sliding wreck sampled once per step, so the
@@ -4654,6 +4661,40 @@ mod tests {
         }
         // At the usual frame, as before: the clock's share of it.
         assert_eq!(ai_share(AI_FRAME, AI_FRAME, 0.01), 0.01 / AI_FRAME);
+    }
+
+    /// A crash on a course puts the rider back on it in a lap race; in a
+    /// stunt session or a tag game they get up where they lie.
+    #[test]
+    fn free_riders_are_not_put_back_on_a_course() {
+        let terrain = mm2_formats::trn::Terrain {
+            kind: 1,
+            size: 65,
+            heights: vec![0.0; 65 * 65],
+            normals: vec![[0, 127, 0]; 65 * 65],
+            surfaces: vec![0; 65 * 65],
+            scale: 30.0,
+            textures: Vec::new(),
+            tiles: Vec::new(),
+        };
+        let world = mm2_physics::collision::World::default();
+        let zones = Default::default();
+        let ground = TrackGround { terrain: &terrain, world: &world, zones: &zones, edge: true };
+        let back = |stunts: bool, fixed: bool| {
+            let at = Vec3::new(0.0, 0.0, 10.0);
+            let mut race = Race::new(&ground, &[(0, at)], 0, Vec3::Z, Some(&def()), 3, Spec::default(), Vec::new()).unwrap();
+            race.stunt_event = stunts;
+            race.wreck_reset = true;
+            race.fixed_step = fixed;
+            race.time = race.lead;
+            race.update(&ground, Controls::default(), 0.05);
+            let Bike::Player(b) = &race.racers[0].bike else { panic!() };
+            b.reset_to.is_some()
+        };
+        for fixed in [false, true] {
+            assert!(back(false, fixed));
+            assert!(!back(true, fixed));
+        }
     }
 
     /// Rides `path` at 50 ft/s as racer 0 of a three-lap race on `d`:

@@ -2732,7 +2732,7 @@ fn place_countdown(race: &Race, track: &Track, c: &countdown::Countdown, rendere
         .and_then(|v| {
             // Only the lap races' tracker (0x4eb170) counts the time off
             // the course.
-            let off = if race.gates.is_empty() && race.party.is_none() { me.off_course() } else { 0.0 };
+            let off = if race.gates.is_empty() && race.party.is_none() && !race.free_riding() { me.off_course() } else { 0.0 };
             countdown::number(left, off).map(|k| (k, v))
         });
     for (k, &object) in c.numbers.iter().enumerate() {
@@ -2757,7 +2757,7 @@ fn place_cues(race: &Race, track: &Track, cues: &cues::Cues, renderer: &mut Terr
         (h(x, z), normal)
     };
     // Off the course in a lap race, the place to get back to.
-    let rejoin = race.course.as_ref().and_then(|c| me.rejoin(c)).filter(|_| race.gates.is_empty() && race.party.is_none());
+    let rejoin = race.course.as_ref().and_then(|c| me.rejoin(c)).filter(|_| race.gates.is_empty() && race.party.is_none() && !race.free_riding());
     let aim = if let Some(p) = &race.party {
         p.aim(me.bike.position(), &race.trucks()).map(|a| a + Vec3::Y * 6.0)
     } else if let Some(t) = &race.tag {
@@ -3868,17 +3868,30 @@ fn race_start(
     terrain: &Terrain,
     which: usize,
 ) -> (Start, Option<TrackDef>, Option<String>) {
+    let folder = |names: &[&str]| {
+        path.parent()
+            .and_then(|d| d.file_name())
+            .is_some_and(|d| names.iter().any(|n| d.eq_ignore_ascii_case(n)))
+    };
+    let arena = folder(&["QUARRIES", "TAG"]);
+    // The Stunt Quarry and Moto-Tag have no course: the game reads no
+    // `.tdf` for them (0x417ff6) and starts riders at the scene's own
+    // place. Many players' stunt tracks carry one all the same, often a
+    // small loop in a corner that only let the track be saved. The Free
+    // Pack's quarries do have a course, for the computer riders.
+    let free_pack = path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| mm2_course::free::find(s).is_some());
     // Tracks with several courses (Baja, enduro) number them.
     let mut defs: Vec<_> = archive
         .entries()
         .iter()
-        .filter(|e| e.name.to_ascii_lowercase().ends_with(".tdf"))
+        .filter(|e| (!arena || free_pack) && e.name.to_ascii_lowercase().ends_with(".tdf"))
         .collect();
     defs.sort_by_key(|e| e.name.to_ascii_lowercase());
     let def = defs.get(which).or(defs.first());
     // A Baja or Enduro track made with only its gates (`.wpt`, no `.tdf`,
     // as many players' tracks are): the course is its gates alone.
-    let mut gates: Vec<_> = archive.entries().iter().filter(|e| e.name.to_ascii_lowercase().ends_with(".wpt")).collect();
+    let mut gates: Vec<_> =
+        archive.entries().iter().filter(|e| !arena && e.name.to_ascii_lowercase().ends_with(".wpt")).collect();
     gates.sort_by_key(|e| e.name.to_ascii_lowercase());
     let stem = def
         .or_else(|| gates.get(which).or(gates.first()))
@@ -3905,12 +3918,7 @@ fn race_start(
     // The Stunt Quarry and Moto-Tag spread out; the lap races line up
     // away from the inside of the course's first bend: the turn from its
     // first stretch to its second (as 0x422030 reads the first node).
-    let folder = |names: &[&str]| {
-        path.parent()
-            .and_then(|d| d.file_name())
-            .is_some_and(|d| names.iter().any(|n| d.eq_ignore_ascii_case(n)))
-    };
-    let layout = if folder(&["QUARRIES", "TAG"]) {
+    let layout = if arena {
         Layout::Spread
     } else {
         let side = course
@@ -10891,6 +10899,48 @@ mod start_grid_tests {
         let p = gate.slot(Vec3::ZERO, Vec3::Z, 1, 1);
         assert!((p.x.abs() - 0.78).abs() < 0.01, "{p:?}");
         assert!((p.z - 8.0).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod stunt_track_tests {
+    use super::*;
+
+    /// Players' stunt tracks often carry a course: the game reads it for
+    /// the lap races only, and so do we.
+    #[test]
+    fn a_stunt_track_s_course_is_left_alone() {
+        // One node of two cross-sections, 100 ft apart.
+        let mut tdf = vec![1, 1, 0, 0, 0, 5, 0, 0, 0, 0];
+        for z in [100.0f32, 200.0] {
+            tdf.push(8);
+            for (tag, x) in [(9u8, 50.0f32), (10, 60.0), (11, 40.0)] {
+                tdf.push(tag);
+                [x, 0.0, z].iter().for_each(|v| tdf.extend(v.to_le_bytes()));
+            }
+        }
+        let archive = rs2::build(&[("x.tdf", tdf.as_slice()), ("x.wpt", b"".as_slice())]);
+        let archive = rs2::Archive::parse(&archive).unwrap();
+        let scene = scn::Scene::parse(b"[SceneInfo]\r\nDefaultStartPosition=300.0,0.0,400.0\r\nDefaultStartDirection=1.0,0.0,0.0\r\n[Environment]\r\nTerrainFile=x.trn\r\n").unwrap();
+        let terrain = Terrain {
+            kind: 1,
+            size: 65,
+            heights: vec![0.0; 65 * 65],
+            normals: vec![[0, 127, 0]; 65 * 65],
+            surfaces: vec![0; 65 * 65],
+            scale: 30.0,
+            textures: Vec::new(),
+            tiles: Vec::new(),
+        };
+        let start = |path: &str| {
+            let (start, course, stem) = race_start(Path::new(path), &archive, Some(&scene), &terrain, 0);
+            (start.position.x, course.is_some(), stem.is_some())
+        };
+        assert_eq!(start("TERAFORM/NATIONAL/x.env"), (50.0, true, true));
+        assert_eq!(start("TERAFORM/QUARRIES/x.env"), (300.0, false, false));
+        assert_eq!(start("TERAFORM/Tag/x.env"), (300.0, false, false));
+        // The Free Pack's own quarries keep theirs, for the computer riders.
+        assert_eq!(start("TERAFORM/QUARRIES/FPQUAR01.ENV"), (50.0, true, true));
     }
 }
 
