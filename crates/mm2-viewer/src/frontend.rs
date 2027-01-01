@@ -96,6 +96,9 @@ const MODES: [(u32, u32); 4] = [(0, 5107), (1, 5108), (2, 5109), (4, 5110)];
 pub const GHOST: u32 = 4;
 pub const PRACTICE: u32 = 0;
 
+/// The rider's number box's tip, saying how a pad sets it.
+pub const PLATE_TIP: &str = "The rider's number. With a controller: press A on it, then up and down change it by 1, left and right by 10, and A again keeps it.";
+
 /// What the player chose to race.
 #[derive(Debug, Clone)]
 pub struct Setup {
@@ -672,6 +675,12 @@ impl Frontend {
     /// What the box that has the keyboard holds (a profile's name, the
     /// race number, the plate), or None when no box is being typed in:
     /// a phone shows its keyboard for it.
+    /// Whether the box being typed in is a rider's number.
+    #[cfg_attr(not(feature = "pads"), allow(dead_code))]
+    pub fn typing_plate(&mut self) -> bool {
+        self.typing || self.dialogs().iter().any(|d| d.editing().is_some_and(|n| n.eq_ignore_ascii_case("EditPlateNumber")))
+    }
+
     pub fn typing_text(&mut self) -> Option<String> {
         if self.typing {
             return Some(self.plate.clone());
@@ -1576,6 +1585,7 @@ impl Frontend {
         page.enable("TxtEngineSize", own);
         page.set_on("ChkAutoRotate", true);
         page.set_text("EditPlateNumber", self.plate.clone());
+        page.set_tip("EditPlateNumber", PLATE_TIP);
         self.fill_paint_rows();
     }
 

@@ -97,9 +97,27 @@ pub fn typing(way: Way) -> Typing {
     }
 }
 
+/// A rider's number `now` stepped `by`, kept to 101 to 999 and going
+/// round past either end (one under 101, as the box would take it, is
+/// the number 100 more).
+pub fn step_plate(now: i32, by: i32) -> u32 {
+    let now = if now < 101 { now + 100 } else { now }.clamp(101, 999);
+    ((now - 101 + by).rem_euclid(899) + 101) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plates_step_round() {
+        assert_eq!(step_plate(107, 1), 108);
+        assert_eq!(step_plate(107, 10), 117);
+        assert_eq!(step_plate(999, 1), 101);
+        assert_eq!(step_plate(101, -1), 999);
+        assert_eq!(step_plate(105, -10), 994);
+        assert_eq!(step_plate(7, 1), 108);
+    }
 
     #[test]
     fn a_held_way_repeats() {

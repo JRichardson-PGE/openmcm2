@@ -426,11 +426,20 @@ pub const PAD_EXTRAS: [(usize, i32); 6] = [
 ];
 
 /// A game pad's map with [`PAD_EXTRAS`] filled in where it has no pad
-/// button of its own, each only if the map doesn't use that button.
-pub fn with_pad_extras(mut map: [(i32, i32); crate::profile::ACTIONS]) -> [(i32, i32); crate::profile::ACTIONS] {
+/// button of its own (still on a key, as the factory map has it), each
+/// only if neither the map nor the fork's bindings (`taken`) use that
+/// button. An action the player cleared, or bound on the fork's rows
+/// (both leave it unbound here), keeps none; so does the Kahuna Dumpster
+/// without `kahuna` (the launcher's switch).
+pub fn with_pad_extras(
+    mut map: [(i32, i32); crate::profile::ACTIONS],
+    taken: &[i32],
+    kahuna: bool,
+) -> [(i32, i32); crate::profile::ACTIONS] {
     for (action, button) in PAD_EXTRAS {
-        let used = map.iter().any(|&(k, c)| k == 2 && c == button);
-        if map[action].0 != 2 && !used {
+        let used = map.iter().any(|&(k, c)| k == 2 && c == button) || taken.contains(&button);
+        let on_key = map[action].0 == 0;
+        if on_key && !used && (kahuna || action != KAHUNA) {
             map[action] = (2, button);
         }
     }
@@ -503,12 +512,27 @@ mod tests {
         let mut map = factory_pad();
         // The player put the low stunts on LB themselves.
         map[STUNTS_LOW] = (2, 4);
-        let m = with_pad_extras(map);
+        let m = with_pad_extras(map, &[], true);
         assert_eq!(m[KAHUNA], (2, 8));
         assert_eq!(m[CLUTCH], (2, 5));
         assert_eq!(m[REVERSE_CAM], (0, 56), "LB is taken, so Reverse Cam stays on its key");
         assert_eq!(m[STEER_LEFT], (2, -3));
         assert_eq!(m[ACCELERATE], (2, 0));
+    }
+
+    #[test]
+    fn the_kahuna_click_can_be_taken_away() {
+        // Bound on the fork's rows (or cleared), it leaves the click alone.
+        let mut map = factory_pad();
+        map[KAHUNA] = (-1, 0);
+        assert_eq!(with_pad_extras(map, &[], true)[KAHUNA], (-1, 0));
+        // The click bound to something else on the fork's rows.
+        let m = with_pad_extras(factory_pad(), &[8], true);
+        assert_eq!(m[KAHUNA], factory_pad()[KAHUNA]);
+        // The launcher's switch off.
+        let m = with_pad_extras(factory_pad(), &[], false);
+        assert_eq!(m[KAHUNA], factory_pad()[KAHUNA]);
+        assert_eq!(m[THRILL_CAM], (2, 9), "the other extras stay");
     }
 
     #[test]
