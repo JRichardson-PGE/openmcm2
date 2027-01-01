@@ -40,7 +40,7 @@ pub const TRICK_TIME: [f32; 16] = [
     1.938, 1.722,
 ];
 
-/// The rider frame each trick holds at (0x5730e0): holding a trick button
+/// The bike motion's frame each trick holds at (0x5730e0): holding a trick button
 /// while the frame is strictly between this and this + 3 scores extra time.
 pub const HOLD_FRAME: [i32; 16] = [
     14, 16, 17, 18, 11, 14, 17, 18, 15, 17, 15, 18, 15, 15, 17, 16,
@@ -145,7 +145,7 @@ impl Stunt {
 
     /// Starts `trick` (0x48e8c0). The game starts one only for the player's
     /// rider, uncrashed, with both wheels off the ground, on a trick
-    /// button press with the stick off centre.
+    /// button held with the stick off centre.
     pub fn start(&mut self, trick: usize) {
         self.trick = Some(trick);
         self.time = 0.0;
@@ -154,7 +154,7 @@ impl Stunt {
     }
 
     /// Advances the trick by `dt` (the trick branch of the rider update).
-    /// `frame` is the rider animation's frame, `button` whether trick
+    /// `frame` is the bike animation's frame, `button` whether trick
     /// button 6 or 7 is down, and `dir` the stick ([`direction`]).
     pub fn tick(&mut self, dt: f32, frame: i32, button: bool, dir: Option<u8>) {
         let Some(t) = self.trick else {

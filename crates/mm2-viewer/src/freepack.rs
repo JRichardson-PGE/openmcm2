@@ -807,12 +807,12 @@ pub fn own_tricks() -> Vec<Option<crate::race::TrickMotion>> {
             let bike = format!("b{name}");
             let bike = own_table()
                 .iter()
-                .find(|b| !b.rider && b.name.eq_ignore_ascii_case(&bike))
-                .map_or(String::new(), |b| b.name.clone());
+                .find(|b| !b.rider && b.name.eq_ignore_ascii_case(&bike));
             Some(crate::race::TrickMotion {
                 rider: m.name.clone(),
-                bike,
+                bike: bike.map_or(String::new(), |b| b.name.clone()),
                 fps: m.fps,
+                bike_fps: bike.map_or(m.fps, |b| b.fps),
                 frames: m.motion.frames.len() as i32,
             })
         })

@@ -1465,7 +1465,8 @@ fee table of section 18; the AI treats 1 and 5 alike).
 **Starting a trick** (rider update, 0x48fa00). Only the player's rider (not AI, not a replay), uncrashed,
 with both tyres off the ground (tyre +0x150 under a small threshold) and no trick under way. Trick
 button 6 or 7 (`vt[84](6|7, 0x3f)`) with the stick off centre picks trick `dir` for button 6, or `8 + dir`
-for button 7 alone. 0x48e8c0 then plays rider motion +0x1420[i] and bike motion +0x1460[i] and zeroes
+for button 7 alone. The button is read as held, not pressed: one already down at take-off, or before the
+stick moves, starts the trick then. 0x48e8c0 then plays rider motion +0x1420[i] and bike motion +0x1460[i] and zeroes
 the trick clocks. Action 9 with `f_6fc` set goes to 0x48f230 instead (not mapped).
 
 **Stick direction** (vt[88] 0x52cbf0) from the lean `f_508` and the raw steer `f_474` (−steer axis,
@@ -1488,7 +1489,7 @@ DCanCan.
 
 * The trick clock `f_1520 += dt`, capped for tricks 0–15 at 0x572ce0: 1.611, 1.3, 2.267, 2.333, 1.667,
   1.5, 2.333, 2.4, 1.722, 1.8, 1.765, 2.333, 2.133, 2.133, 1.938, 1.722 s. Alts are not capped.
-* Holding a trick button while the rider's frame is strictly between `H` and `H + 3`, with `H` from
+* Holding a trick button while the bike motion's frame (+0x238; only SplitX's rate differs from the rider's) is strictly between `H` and `H + 3`, with `H` from
   0x5730e0 (14, 16, 17, 18, 11, 14, 17, 18, 15, 17, 15, 18, 15, 15, 17, 16), moves `dt` from the clock into
   the uncapped hold bonus `f_1528`, and sets `f_153c`. So a trick scores its length, plus however long
   it is held at its hold pose. For Alts the game reads past the end of the table: only BarKneelAlt
