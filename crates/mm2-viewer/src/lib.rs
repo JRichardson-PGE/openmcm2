@@ -6612,7 +6612,7 @@ impl App {
             self.no_truck |= ride.bike.truck.take().is_some();
         }
         // Trucks for the computer's riders too (Moto-Tag's chase on bikes).
-        if game.is_some() || !tweaks::more().bike_rivals && !tweaks::more().split_screen && setup.local.is_empty() && setup.net.is_none() && self.tape.is_none() && setup.event != frontend::EventKind::Tag {
+        if game.is_some() || !tweaks::more().bike_rivals && setup.local.is_empty() && setup.net.is_none() && self.tape.is_none() && setup.event != frontend::EventKind::Tag {
             if let Some(mine) = setup.ride.as_ref().and_then(|r| r.bike.truck.clone()) {
                 truck_grid(&mine, setup.opponents as usize + 1, &mut setup.rides);
             }
@@ -6728,7 +6728,7 @@ impl App {
                 // The others leave before and after the player; not in a
                 // tape, a ghost race or split screen (all off together).
                 if let Some(r) = self.race.as_mut().filter(|_| {
-                    self.tape.is_none() && setup.net.is_none() && setup.mode != frontend::GHOST && !tweaks::more().split_screen
+                    self.tape.is_none() && setup.net.is_none() && setup.mode != frontend::GHOST && setup.local.is_empty()
                 }) {
                     r.send_off(&track.ground());
                 }
@@ -8215,39 +8215,30 @@ impl App {
     }
 
     /// Split screen: shares a single race out to the players the Split
-    /// Screen lobby had join (`joined`), each on the bike they picked, or
-    /// with the launcher's extra to a player for each pad (and the
-    /// keyboard), on bikes the computer would have ridden.
+    /// Screen lobby had join (`joined`), each on the bike they picked.
     fn setup_split(&mut self, track: &Track, allowed: bool, joined: &[Option<usize>]) {
         self.end_split();
         #[cfg(not(feature = "pads"))]
         let _ = (track, allowed, joined);
         #[cfg(feature = "pads")]
         {
-            // The Split Screen lobby's players, or with the launcher's
-            // extra every pad plugged in.
-            let lobby = !joined.is_empty();
-            if !allowed || !(lobby || tweaks::more().split_screen) || self.replay.is_some() {
+            // The Split Screen lobby's players (its Multiplayer menu button).
+            if !allowed || joined.is_empty() || self.replay.is_some() {
                 return;
             }
             let Some(r) = &mut self.race else { return };
-            let ids = self.pads.as_ref().map(|p| p.ids()).unwrap_or_default();
             let free: Vec<usize> = (0..r.racers.len())
                 .filter(|&i| i != r.player && r.ghost != Some(i) && !r.away(i))
                 .collect();
-            let players = if lobby {
-                split::from_lobby(joined, free.len() + 1)
-            } else {
-                split::players(&ids, free.len() + 1, tweaks::more().split_keyboard_rider)
-            };
+            let players = split::from_lobby(joined, free.len() + 1);
             if players.is_empty() {
-                eprintln!("split screen: needs a pad and a computer rider to take over ({} pads, {} riders)", ids.len(), free.len());
+                eprintln!("split screen: needs two players and a computer rider to take over ({} joined, {} riders)", joined.len(), free.len());
                 return;
             }
             let ground = track.ground();
             for &i in free.iter().take(players.len() - 1) {
-                // From the lobby, each rides the bike they picked.
-                let spec = track.specs.get(i).cloned().flatten().filter(|_| lobby);
+                // Each rides the bike they picked.
+                let spec = track.specs.get(i).cloned().flatten();
                 r.add_seat(&ground, i, spec);
             }
             // Not a lap for the leaderboards or the records.
