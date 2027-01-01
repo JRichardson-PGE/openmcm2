@@ -492,6 +492,9 @@ pub struct Settings {
     /// Hard landings level on both wheels don't crash
     /// (`--forgiving-landings`).
     pub forgiving_landings: bool,
+    /// Leaning too far forward or back in the air doesn't throw the rider
+    /// off, and the bike can flip right over (`--enable-flips`).
+    pub enable_flips: bool,
     /// The race's sound goes quiet while the game's window is in the
     /// background (`--mute-in-background`).
     pub mute_in_background: bool,
@@ -1039,6 +1042,7 @@ impl Default for Settings {
             one_lap: false,
             kmh: false,
             forgiving_landings: false,
+            enable_flips: false,
             mute_in_background: false,
             screenshot_key: false,
             opengl: false,
@@ -1078,6 +1082,7 @@ impl Settings {
         self.one_lap = d.one_lap;
         self.kmh = d.kmh;
         self.forgiving_landings = d.forgiving_landings;
+        self.enable_flips = d.enable_flips;
         self.mute_in_background = d.mute_in_background;
         self.screenshot_key = d.screenshot_key;
         // The leaderboard's address is where to send laps, not an extra.
@@ -1178,6 +1183,7 @@ impl Settings {
                 "one_lap" => s.one_lap = yes(v),
                 "kmh" => s.kmh = yes(v),
                 "forgiving_landings" => s.forgiving_landings = yes(v),
+                "enable_flips" => s.enable_flips = yes(v),
                 "mute_in_background" => s.mute_in_background = yes(v),
                 "screenshot_key" => s.screenshot_key = yes(v),
                 "opengl" => s.opengl = yes(v),
@@ -1238,7 +1244,7 @@ impl Settings {
         let p = |o: &Option<PathBuf>| o.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         let b = |v: bool| if v { "1" } else { "0" };
         let mut t = format!(
-            "version=8\ngame={}\nhires={}\nuse_hires={}\nenhanced={}\nauto_quality={}\nquality={}\nantialiasing={}\nresolution={}\ntime={}\nweather={}\ndetail={}\nfullscreen={}\nscreen={}x{}\nwindow={}x{}\nvsync={}\ncentred_display={}\nshow_fps={}\ndifficulty={}\nvibration={}\nvibration_strength={}\nsharp_display={}\nair_steer={}\nair_brake={}\nquick_get_up={}\nlap_gap={}\nsteady_camera={}\nfov={}\ncheck_updates={}\nupdate_notice={}\nclean_starts={}\none_lap={}\nkmh={}\nmute_in_background={}\nscreenshot_key={}\nopengl={}\nforgiving_landings={}\n",
+            "version=8\ngame={}\nhires={}\nuse_hires={}\nenhanced={}\nauto_quality={}\nquality={}\nantialiasing={}\nresolution={}\ntime={}\nweather={}\ndetail={}\nfullscreen={}\nscreen={}x{}\nwindow={}x{}\nvsync={}\ncentred_display={}\nshow_fps={}\ndifficulty={}\nvibration={}\nvibration_strength={}\nsharp_display={}\nair_steer={}\nair_brake={}\nquick_get_up={}\nlap_gap={}\nsteady_camera={}\nfov={}\ncheck_updates={}\nupdate_notice={}\nclean_starts={}\none_lap={}\nkmh={}\nmute_in_background={}\nscreenshot_key={}\nopengl={}\nforgiving_landings={}\nenable_flips={}\n",
             p(&self.game),
             p(&self.hires),
             b(self.use_hires),
@@ -1277,6 +1283,7 @@ impl Settings {
             b(self.screenshot_key),
             b(self.opengl),
             b(self.forgiving_landings),
+            b(self.enable_flips),
         );
         t += &format!(
             "graphics={}\nfreepack={}\nmenus={}\nmenus_pack={}\nsounds={}\n",
@@ -1476,6 +1483,7 @@ impl Settings {
             (self.one_lap, "--one-lap"),
             (self.kmh, "--kmh"),
             (self.forgiving_landings, "--forgiving-landings"),
+            (self.enable_flips, "--enable-flips"),
             (self.mute_in_background, "--mute-in-background"),
             (self.screenshot_key, "--screenshot-key"),
         ] {
@@ -1607,6 +1615,7 @@ mod tests {
         s.update_notice = false;
         s.kmh = true;
         s.forgiving_landings = true;
+        s.enable_flips = true;
         s.screenshot_key = true;
         s.antialiasing = "msaa2".into();
         assert_eq!(Settings::parse(&s.text()), s);
@@ -1626,6 +1635,7 @@ mod tests {
                 "--fov=100",
                 "--kmh",
                 "--forgiving-landings",
+                "--enable-flips",
                 "--screenshot-key",
                 "--music=40",
                 "--vibration=80"

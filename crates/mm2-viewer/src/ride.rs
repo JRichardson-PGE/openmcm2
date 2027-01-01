@@ -314,6 +314,23 @@ pub struct Followed {
     /// Thrown back off the world's edge (crash 0xc): 120 ft/s up and on
     /// toward the middle.
     pub thrown_back: bool,
+    /// The launcher's Enable flips: the bike may turn right over.
+    pub flips: bool,
+}
+
+impl Followed {
+    /// Upside down with the rider still on: half way through a flip.
+    fn inverted(&self) -> bool {
+        !self.crashed && self.airborne && self.up.y < 0.0
+    }
+
+    /// The bike's nose: `forward`, its level heading, tipped with its up.
+    fn nose_along(&self, forward: Vec3) -> Vec3 {
+        if self.inverted() {
+            return self.nose;
+        }
+        (forward - self.up * forward.dot(self.up)).normalize_or(forward)
+    }
 }
 
 impl Chase {
@@ -606,7 +623,7 @@ impl Chase {
             if velocity.x == 0.0 && velocity.z == 0.0 {
                 velocity = bike.nose;
             }
-            let mut facing = bike.nose * v.length().max(0.01);
+            let mut facing = (if bike.inverted() { bike.forward } else { bike.nose }) * v.length().max(0.01);
             facing.y = 0.0;
             if facing.x == 0.0 && facing.z == 0.0 {
                 facing = velocity;
@@ -1080,6 +1097,9 @@ impl Chase {
         }
         self.eye = smoothed;
         self.target = target;
+        if rider && following {
+            self.turn_over(bike);
+        }
 
         // The held views take over next frame, or let go.
         let thrill = keys.thrill
@@ -1277,7 +1297,7 @@ impl Chase {
         let yaw = Vec3::new(self.heading.x, 0.0, self.heading.z).normalize_or(Vec3::Z);
         let forward = Vec3::new(bike.forward.x, 0.0, bike.forward.z).normalize_or(yaw);
         // `forward` is level; the bike's own nose, tipped with its up.
-        let nose = (forward - bike.up * forward.dot(bike.up)).normalize_or(forward);
+        let nose = bike.nose_along(forward);
         let want = bike.position + bike.up * Self::HELMET_UP + nose * Self::HELMET_AHEAD;
         let rise = 1.0 - (-dt / Self::NECK_RISE).exp();
         // A long way off (a restart, a reset): straight there.
@@ -1320,12 +1340,41 @@ impl Chase {
         let dir = (forward + Vec3::Y * pitch).normalize_or(forward);
         self.eye = self.head + Vec3::Y * self.dip.0;
         self.target = self.eye + dir * 30.0;
+        self.turn_over(bike);
         (self.eye, self.target)
     }
 
     /// The enhanced drawing's real helmet cam is on (`helmet`).
     pub fn real(&self) -> bool {
         self.real_helmet.unwrap_or_else(|| crate::graphics::enhanced().is_some_and(|e| e.helmet))
+    }
+
+    /// In a flip (the launcher's Enable flips), the views from the rider's
+    /// head go over with the bike. They hold the horizon, which has no
+    /// answer with the nose straight up: from 45° off level they ease onto
+    /// the bike, and by 80° they are fixed to it until it comes round.
+    fn turn_over(&mut self, bike: &Followed) {
+        if !bike.flips || !bike.airborne || bike.crashed {
+            return;
+        }
+        let share = ((std::f32::consts::FRAC_1_SQRT_2 - bike.up.y) / 0.53).clamp(0.0, 1.0);
+        let look = (self.target - self.eye).normalize_or(Vec3::ZERO);
+        if share == 0.0 || look == Vec3::ZERO {
+            return;
+        }
+        // The view's frame as it is, and the bike's, looking a little down.
+        let right = Vec3::Y.cross(look).normalize_or(bike.up.cross(bike.nose));
+        // The drawing's roll is the other way from the game's.
+        let (sin, cos) = (-self.roll).sin_cos();
+        let up = look.cross(right) * cos + right * sin;
+        let was = glam::Quat::from_mat3(&glam::Mat3::from_cols(up.cross(look), up, look));
+        let on = glam::Quat::from_mat3(&glam::Mat3::from_cols(bike.up.cross(bike.nose), bike.up, bike.nose))
+            * glam::Quat::from_rotation_x(Self::LOOK_DOWN);
+        let now = was.slerp(on.normalize(), share);
+        let (look, up) = (now * Vec3::Z, now * Vec3::Y);
+        let right = Vec3::Y.cross(look).normalize_or(now * Vec3::X);
+        self.target = self.eye + look * 30.0;
+        self.roll = -up.dot(right).atan2(up.dot(look.cross(right)));
     }
 
     /// The real helmet cam (the enhanced drawing's `helmet`): from the
@@ -1343,7 +1392,7 @@ impl Chase {
     fn real_helmet_view(&mut self, bike: &Followed, terrain: &Terrain, dt: f32) -> (Vec3, Vec3) {
         let yaw = Vec3::new(self.heading.x, 0.0, self.heading.z).normalize_or(Vec3::Z);
         let forward = Vec3::new(bike.forward.x, 0.0, bike.forward.z).normalize_or(yaw);
-        let nose = (forward - bike.up * forward.dot(bike.up)).normalize_or(forward);
+        let nose = bike.nose_along(forward);
         let ease = |rate: f32| 1.0 - (-dt.max(0.0) / rate).exp();
         // The eyes: in front of the rider's `Head` frame (the neck) when
         // it is drawn, else where the plain Helmet Cam has them.
@@ -1459,6 +1508,7 @@ impl Chase {
         let dir = level * c - Vec3::Y * s;
         self.eye = eye;
         self.target = eye + dir * 30.0;
+        self.turn_over(bike);
         (self.eye, self.target)
     }
 
@@ -1958,4 +2008,55 @@ mod trace {
         }
     }
 
+
+    #[test]
+    fn a_flip_takes_the_view_over_with_the_bike() {
+        // Once round backward: the view from the head turns smoothly and
+        // upside down it looks back along the bike, its up the bike's.
+        let mut c = Chase::new(Vec3::ZERO, Vec3::Z);
+        let mut was: Option<(Vec3, Vec3)> = None;
+        for i in 0..=360 {
+            let a = (i as f32).to_radians();
+            let (nose, up) = (Vec3::new(0.0, a.sin(), a.cos()), Vec3::new(0.0, a.cos(), -a.sin()));
+            let b = Followed { forward: Vec3::Z, nose, up, airborne: true, flips: true, ..still_bike() };
+            c.roll = 0.0;
+            c.eye = Vec3::ZERO;
+            c.target = (Vec3::Z + Vec3::Y * nose.y.clamp(-0.7, 0.7)).normalize() * 30.0;
+            c.turn_over(&b);
+            let look = c.target.normalize();
+            let right = Vec3::Y.cross(look).normalize_or(Vec3::X);
+            let (sin, cos) = (-c.roll).sin_cos();
+            let top = look.cross(right) * cos + right * sin;
+            if let Some((l, t)) = was {
+                assert!(l.dot(look) > 0.99 && t.dot(top) > 0.99, "{i}: {l} {look}, {t} {top}");
+            }
+            if i == 180 {
+                assert!(look.z < -0.9 && top.y < -0.9, "{look} {top}");
+            }
+            was = Some((look, top));
+        }
+    }
+
+    fn still_bike() -> Followed {
+        Followed {
+            position: Vec3::ZERO,
+            forward: Vec3::Z,
+            nose: Vec3::Z,
+            up: Vec3::Y,
+            velocity: Vec3::Z * 40.0,
+            speed: 40.0,
+            crashed: false,
+            airborne: false,
+            high: false,
+            rear_near: true,
+            turn_rate: None,
+            head: None,
+            finished_alone: false,
+            flipped: false,
+            wreck_bail: false,
+            wreck_down: true,
+            thrown_back: false,
+            flips: false,
+        }
+    }
 }
