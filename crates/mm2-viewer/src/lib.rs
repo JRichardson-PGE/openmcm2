@@ -6133,7 +6133,7 @@ fn pad_type(f: &mut frontend::Frontend, what: menu_pad::Typing) {
     use menu_pad::Typing;
     let text = f.typing_text().unwrap_or_default();
     // The rider's number: up and down count it one at a time, right and
-    // left ten (101 to 999, round again past either end), so the pad
+    // left ten (1 to 999, round again past either end), so the pad
     // needn't spell it out.
     if f.typing_plate() {
         let by = match what {
