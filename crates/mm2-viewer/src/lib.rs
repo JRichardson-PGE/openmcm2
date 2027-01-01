@@ -9285,6 +9285,18 @@ impl App {
                     }
                     // The bike is quiet while the player drives something else.
                     sounds.hush = self.drive.iter().map(|_| r.player).chain(self.rivals.iter().map(|t| t.0)).collect();
+                    // Split screen: the other players hear from their own
+                    // cameras, their own bikes included.
+                    sounds.ears = r
+                        .seats
+                        .iter()
+                        .filter(|_| self.split.len() > 1)
+                        .map(|seat| {
+                            let (at, target) = seat.eye;
+                            let f = target - at;
+                            sound::Listener { eye: at, right: Vec3::new(f.z, 0.0, -f.x).normalize_or_zero(), velocity: r.racers[seat.player].bike.velocity() }
+                        })
+                        .collect();
                     sounds.update(&self.audio, r, &l, dt);
                     self.drive_sound.update(&self.audio, sounds.gain(), self.drive.as_ref(), gas, &l, dt);
                     hear_rivals(&mut self.rival_sounds, &self.rivals, &self.audio, sounds.gain(), &l, dt);
