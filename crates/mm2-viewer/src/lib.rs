@@ -3488,12 +3488,7 @@ async fn load_track_steps(
             match read_archive(&res.join("COLSEG.RES")) {
                 Ok(bytes) => {
                     let colseg = rs2::Archive::parse(&bytes)?;
-                    world = ground::solids(
-                        &scene.models,
-                        &colseg,
-                        &models,
-                        scene.stadium.as_deref(),
-                    );
+                    world = ground::solids(&scene, &colseg, &models);
                     // A stadium's walls hold the bikes in.
                     if let (Some(seg), Some(frame)) = (
                         scene.stadium.as_deref().and_then(|n| colseg.get(n)),
@@ -4791,6 +4786,7 @@ fn replay_setup(game: &Path, tape: &mm2_formats::vcr::Tape) -> Option<frontend::
             .filter(|_| event == frontend::EventKind::Baja)
             .map(|(count, seed)| gates::RandomGates { count, seed }),
         mascot: false,
+        trees: true,
         local: Vec::new(),
     })
 }
@@ -6650,6 +6646,11 @@ impl App {
         match job.join() {
             Ok(Ok(mut track)) => {
                 track.name = setup.name.clone();
+                // Vegetation Collision unticked: everyone rides through
+                // the trees (+0x2d80).
+                if !setup.trees {
+                    track.world.trunks = Default::default();
+                }
                 // Practice has no end.
                 let practice = setup.mode == frontend::PRACTICE || setup.mode == frontend::GHOST;
                 let stunt = setup.event == frontend::EventKind::Stunt;
@@ -7368,6 +7369,7 @@ impl App {
                         net: None,
                         random_gates: None,
                         mascot: false,
+                        trees: true,
                         local: Vec::new(),
                     },
                 };

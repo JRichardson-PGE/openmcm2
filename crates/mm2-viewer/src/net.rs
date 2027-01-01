@@ -104,6 +104,8 @@ pub struct GameInfo {
     pub tag_ball: bool,
     pub tag_stunts: bool,
     pub collisions: bool,
+    /// Vegetation Collision unticked: the trees aren't solid.
+    pub soft_trees: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -237,7 +239,9 @@ impl W {
             .u8(g.level)
             .u8(g.tag_ball as u8)
             .u8(g.tag_stunts as u8)
-            .u8(g.collisions as u8)
+            // Two boxes in the one byte, so that versions that only know the
+            // first still read the rest.
+            .u8(g.collisions as u8 | (g.soft_trees as u8) << 1)
     }
 }
 
@@ -302,7 +306,7 @@ impl R<'_> {
         })
     }
     fn game(&mut self) -> io::Result<GameInfo> {
-        Ok(GameInfo {
+        let mut info = GameInfo {
             event: self.u8()?,
             mode: self.u8()?,
             laps: self.u32()?,
@@ -312,8 +316,13 @@ impl R<'_> {
             level: self.u8()?,
             tag_ball: self.u8()? != 0,
             tag_stunts: self.u8()? != 0,
-            collisions: self.u8()? != 0,
-        })
+            collisions: false,
+            soft_trees: false,
+        };
+        let boxes = self.u8()?;
+        info.collisions = boxes & 1 != 0;
+        info.soft_trees = boxes & 2 != 0;
+        Ok(info)
     }
 }
 
@@ -1395,6 +1404,7 @@ mod tests {
             tag_ball: true,
             tag_stunts: false,
             collisions: true,
+            soft_trees: true,
         };
         for m in [
             Msg::Hello {

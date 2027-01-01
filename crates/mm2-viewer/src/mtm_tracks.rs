@@ -230,7 +230,7 @@ fn slopes(line: &[[f32; 2]], heights: &[f32], ground: impl Fn([f32; 2]) -> f32) 
         return Vec::new();
     }
     let sheet = plain(vec![sheet(&faces)], Vec::new());
-    let parts = crate::ground::mesh_collision(&sheet).map(|c| c.parts).unwrap_or_default();
+    let parts = crate::ground::mesh_collision(&sheet, crate::ground::Facing::Normals).map(|c| c.parts).unwrap_or_default();
     parts.iter().map(|p| mm2_physics::collision::Solid::new(&p.body, glam::Mat3::IDENTITY, glam::Vec3::ZERO)).collect()
 }
 

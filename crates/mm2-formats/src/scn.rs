@@ -209,6 +209,9 @@ pub struct Scene {
     /// Extra texture archives in `RES`, such as a stadium's `.tex`.
     pub resource_files: Vec<String>,
     pub models: Vec<Placement>,
+    /// Which of `models` a bike goes through (`Collision=F`, on unless it
+    /// says so, 0x4f1c60), by index.
+    pub passable: Vec<usize>,
     pub animations: Vec<Animation>,
     pub procedural: Vec<Procedural>,
     /// Each terrain surface type's ground (`[TerrainZone2..8]`, 0x4f0d50;
@@ -364,6 +367,7 @@ impl Scene {
 
         let mut sounds = Vec::new();
         let mut models = Vec::new();
+        let mut passable = Vec::new();
         for s in (1..=count("StaticModels", "NumberOfStaticModels"))
             .filter_map(|i| ini.section(&format!("Model{i}")))
         {
@@ -378,6 +382,9 @@ impl Scene {
                 })
             })();
             if let Some(p) = placement {
+                if matches!(s.get("Collision").and_then(|v| v.trim().chars().next()), Some('F' | 'f' | '0')) {
+                    passable.push(models.len());
+                }
                 if let Some(spec) = s.sound() {
                     sounds.push(SceneSound {
                         spec,
@@ -557,6 +564,7 @@ impl Scene {
                 .map(|s| s.entries.iter().map(|(_, v)| v.clone()).collect())
                 .unwrap_or_default(),
             models,
+            passable,
             animations,
             procedural,
             zones,

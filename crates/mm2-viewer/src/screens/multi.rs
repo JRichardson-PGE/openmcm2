@@ -547,6 +547,7 @@ impl Multi {
             net: None,
             random_gates: None,
             mascot: false,
+            trees: g.trees,
             local: players.iter().map(|p| p.pad).collect(),
         }))
     }
@@ -608,6 +609,7 @@ impl Multi {
             tag_ball: g.tag_ball,
             tag_stunts: g.tag_stunts,
             collisions: g.collisions,
+            soft_trees: !g.trees,
         }
     }
 
@@ -632,6 +634,7 @@ impl Multi {
         self.game.tag_ball = info.tag_ball;
         self.game.tag_stunts = info.tag_stunts;
         self.game.collisions = info.collisions;
+        self.game.trees = !info.soft_trees;
         if let Some(at) = self.host_track(ui, info) {
             self.game.track = at;
         }
@@ -750,6 +753,7 @@ impl Multi {
             }),
             random_gates: None,
             mascot: false,
+            trees: !info.soft_trees,
             local: Vec::new(),
         })
     }
@@ -1180,6 +1184,7 @@ impl Multi {
             net: None,
             random_gates: None,
             mascot: false,
+            trees: g.trees,
             local: Vec::new(),
         }))
     }

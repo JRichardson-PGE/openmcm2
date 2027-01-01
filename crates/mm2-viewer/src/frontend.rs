@@ -133,6 +133,8 @@ pub struct Setup {
     /// A Pro Circuit rider who took the advertising deal stands on the
     /// podium as the sponsor's mascot (`Winnerd.mcf`, 0x45eea9).
     pub mascot: bool,
+    /// Vegetation Collision: the trees' trunks are solid.
+    pub trees: bool,
     /// Split screen from the Split Screen lobby: its players in order,
     /// each the pad they ride with (by [`crate::pad::Pads::ids`]'s
     /// number) or none for the keyboard. Player 1 is the player's racer,
@@ -311,6 +313,9 @@ pub struct Frontend {
     /// The event page's Random Gate box (Baja): ticked, how many gates
     /// and the race number (0x44f5a0).
     random_gates: bool,
+    /// The event page's Vegetation Collision box, ticked to start with as
+    /// the game has it (+0x2d80).
+    trees: bool,
     gate_count: u32,
     seed: u32,
     /// The player's profile and the boxes the main menu's profile
@@ -518,6 +523,7 @@ impl Frontend {
             plate: "107".into(),
             typing: false,
             random_gates: false,
+            trees: true,
             gate_count: crate::gates::RandomGates::FEWEST,
             seed: 0,
             user,
@@ -790,6 +796,7 @@ impl Frontend {
             net: None,
             random_gates: None,
             mascot: false,
+            trees: self.trees,
             local: Vec::new(),
         })
     }
@@ -1517,6 +1524,7 @@ impl Frontend {
             net: None,
             random_gates: None,
             mascot: false,
+            trees: true,
             local: Vec::new(),
         }
     }
@@ -2098,6 +2106,9 @@ impl Frontend {
         }
         self.track = page.selected("DDLTextBox");
         self.ghost = page.selected("DDLGhostRaces");
+        if let Some(c) = page.get("ChkTreeCollision") {
+            self.trees = c.on;
+        }
         if page.index("ChkRandomGates").is_some() {
             self.random_gates = page.get("ChkRandomGates").is_some_and(|c| c.on);
             if let Some(n) = item("LstNumGates") {
@@ -2269,6 +2280,7 @@ impl Frontend {
         }
         enable_seed_box(page, self.random_gates);
         page.show("ChkTreeCollision", true);
+        page.set_on("ChkTreeCollision", self.trees);
         for (i, name) in LEVELS.iter().enumerate() {
             page.set_on(name, i == self.level);
         }
@@ -2381,6 +2393,7 @@ impl Frontend {
             random_gates: (self.event == EventKind::Baja && self.mode < GHOST && self.random_gates)
                 .then_some(crate::gates::RandomGates { count: self.gate_count, seed: self.seed }),
             mascot: false,
+            trees: self.trees,
             local: Vec::new(),
         })
     }
