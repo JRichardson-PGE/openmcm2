@@ -874,6 +874,10 @@ fn flat_volume(distance: f32, (min, max): (f32, f32)) -> f32 {
 }
 
 pub struct RaceSounds {
+    /// Split screen: the other players' ears, as [`RaceSounds::update`]'s
+    /// listener is the first player's. Each bike is heard from the
+    /// nearest of them, and every player's own bike always has a voice.
+    pub ears: Vec<Listener>,
     /// By class; only the classes in the race are loaded.
     banks: [Option<Bank>; 5],
     effects: HashMap<String, Arc<Sound>>,
@@ -1041,6 +1045,7 @@ impl RaceSounds {
             })
             .collect();
         let mut sounds = RaceSounds {
+            ears: Vec::new(),
             banks,
             effects,
             engines,
@@ -1313,26 +1318,33 @@ impl RaceSounds {
 
         // The four nearest the camera get a voice, however far (0x4e8720).
         // An empty place in free roam has nobody on it, so no engine.
+        // Split screen: the nearest player's ears hear each bike, and
+        // every player's own bike has a voice of its own besides.
+        let ears: Vec<Listener> = std::iter::once(*l).chain(self.ears.iter().copied()).collect();
+        let split = ears.len() > 1;
+        let flat = |at: Vec3, l: &Listener| {
+            let to = at - l.eye;
+            let far = to.x.abs() > FAR || to.z.abs() > FAR;
+            if far {
+                FAR
+            } else {
+                Vec3::new(to.x, 0.0, to.z).length()
+            }
+        };
+        let ear = |at: Vec3| -> Listener { *ears.iter().min_by(|a, b| flat(at, a).total_cmp(&flat(at, b))).unwrap_or(l) };
         let mut near: Vec<(usize, f32)> = race
             .racers
             .iter()
             .enumerate()
             .filter(|&(i, _)| !race.away(i))
             .map(|(i, r)| {
-                let to = r.bike.position() - l.eye;
-                let far = to.x.abs() > FAR || to.z.abs() > FAR;
-                (
-                    i,
-                    if far {
-                        FAR
-                    } else {
-                        Vec3::new(to.x, 0.0, to.z).length()
-                    },
-                )
+                let at = r.bike.position();
+                let d = ears.iter().map(|l| flat(at, l)).fold(FAR, f32::min);
+                (i, if split && race.is_human(i) { -1.0 } else { d })
             })
             .collect();
         near.sort_by(|a, b| a.1.total_cmp(&b.1));
-        near.truncate(VOICES);
+        near.truncate(VOICES + ears.len() - 1);
 
         for i in 0..race.racers.len() {
             let r = &race.racers[i];
@@ -1454,10 +1466,10 @@ impl RaceSounds {
                     && !bike.airborne()
                     && (e.wreck == 0 || free(self.wrecks[e.wreck - 1]))
                 {
-                    e.wreck = self.crash_sound(audio, false, bike.position(), l);
+                    e.wreck = self.crash_sound(audio, false, bike.position(), &ear(bike.position()));
                 }
                 if bike.rider_touching() && (e.fall == 0 || free(self.falls[e.fall - 1])) {
-                    e.fall = self.crash_sound(audio, true, bike.position(), l);
+                    e.fall = self.crash_sound(audio, true, bike.position(), &ear(bike.position()));
                 }
             } else {
                 e.wreck = 0;
@@ -1467,7 +1479,7 @@ impl RaceSounds {
 
             if self.mm1_racers.get(i).copied().unwrap_or(false) {
                 if let Some(m) = self.mm1.clone() {
-                    self.mm1_step(audio, &m, &mut e, i == player, heard, gas, (bike.position(), bike.velocity(), bike.crashed()), l, dt);
+                    self.mm1_step(audio, &m, &mut e, i == player, heard, gas, (bike.position(), bike.velocity(), bike.crashed()), &ear(bike.position()), dt);
                     self.engines[i] = e;
                     continue;
                 }
@@ -1489,7 +1501,7 @@ impl RaceSounds {
                 } else {
                     let sounds = loops.all();
                     e.revs.voices.resize(sounds.len(), None);
-                    let (volume, pan, doppler) = l.hear(bike.position(), bike.velocity(), ENGINE_RANGE);
+                    let (volume, pan, doppler) = ear(bike.position()).hear(bike.position(), bike.velocity(), ENGINE_RANGE);
                     let mix = e.revs.mix(loops);
                     // Each bike its own place in the loops and a hair of its
                     // own pitch: bikes side by side at the same revs (off a
@@ -1580,7 +1592,7 @@ impl RaceSounds {
                 }
             }
             if let Some(v) = e.voice {
-                let (volume, pan, pitch) = l.hear(bike.position(), bike.velocity(), ENGINE_RANGE);
+                let (volume, pan, pitch) = ear(bike.position()).hear(bike.position(), bike.velocity(), ENGINE_RANGE);
                 audio.place(v, volume * self.options.gain, pan, pitch);
             }
             self.engines[i] = e;
@@ -1598,7 +1610,7 @@ impl RaceSounds {
             if Some(p.voice) == self.landing {
                 continue;
             }
-            let (volume, pan, pitch) = l.hear(p.at, Vec3::ZERO, p.range);
+            let (volume, pan, pitch) = ear(p.at).hear(p.at, Vec3::ZERO, p.range);
             audio.place(p.voice, volume * self.options.gain, pan, pitch);
         }
 

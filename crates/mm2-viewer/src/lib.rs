@@ -9285,6 +9285,18 @@ impl App {
                     }
                     // The bike is quiet while the player drives something else.
                     sounds.hush = self.drive.iter().map(|_| r.player).chain(self.rivals.iter().map(|t| t.0)).collect();
+                    // Split screen: the other players hear from their own
+                    // cameras, their own bikes included.
+                    sounds.ears = r
+                        .seats
+                        .iter()
+                        .filter(|_| self.split.len() > 1)
+                        .map(|seat| {
+                            let (at, target) = seat.eye;
+                            let f = target - at;
+                            sound::Listener { eye: at, right: Vec3::new(f.z, 0.0, -f.x).normalize_or_zero(), velocity: r.racers[seat.player].bike.velocity() }
+                        })
+                        .collect();
                     sounds.update(&self.audio, r, &l, dt);
                     self.drive_sound.update(&self.audio, sounds.gain(), self.drive.as_ref(), gas, &l, dt);
                     hear_rivals(&mut self.rival_sounds, &self.rivals, &self.audio, sounds.gain(), &l, dt);
@@ -9473,7 +9485,12 @@ impl App {
                 let mut camera = Camera::looking_at(renderer::from_game(eye), renderer::from_game(target));
                 camera.fov = race.fov();
                 camera.roll = race.camera_roll();
-                show(race, track, renderer, eye, None);
+                // With this player's view, so the Visual Cue arrow (back to
+                // the course, the next gate, IT in Moto-Tag), the runway
+                // lights and the countdown are placed for them, in their
+                // part of the window.
+                let cue_view = cues::Eye { at: eye, target, fov: race.fov(), aspect: w as f32 / h as f32 };
+                show(race, track, renderer, eye, Some(cue_view));
                 let watched = race.racers[race.watching()].object;
                 race.cam_head = renderer.object_frame(watched + 1, "Head", time);
                 if let Some((_, hud)) = &mut self.hud {
