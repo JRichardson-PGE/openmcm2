@@ -290,11 +290,17 @@ pub struct Hud {
     looks: usize,
     /// The speed the dial shows, mph; in the air it winds down.
     shown: f32,
+    /// The speed of the vehicle the player drives (crate::drive), ft/s.
+    pub driven: Option<f32>,
     pub zoom: f32,
     /// The message showing and how long it has been up.
     message: Option<(String, f32)>,
     /// The player's finish has been announced.
     told: bool,
+    /// How many of a Dakar stage's messages have been shown.
+    stage_told: usize,
+    /// How many of a monster truck game's.
+    party_told: usize,
     /// "Final Lap" dropping down the screen, and how long it has been
     /// falling; and whether it has shown this race (0x50a750).
     final_lap: Option<f32>,
@@ -312,9 +318,12 @@ impl Default for Hud {
             labels: Vec::new(),
             looks: 0,
             shown: 0.0,
+            driven: None,
             zoom: 2.0,
             message: None,
             told: false,
+            stage_told: 0,
+            party_told: 0,
             final_lap: None,
             builder_keys: false,
             final_lap_shown: false,
@@ -387,8 +396,22 @@ impl Hud {
         if me.finished.is_some() && !self.told {
             self.told = true;
             let place = race.position().clamp(1, 12) as u32;
-            self.say(&ui.lang(5248 + place));
+            match &race.party {
+                Some(p) => self.say(&p.result(place as usize)),
+                None => self.say(&ui.lang(5248 + place)),
+            }
         }
+        if let Some(d) = race.dakar.as_ref().filter(|d| d.said.1 != self.stage_told) {
+            self.stage_told = d.said.1;
+            self.say(&d.said.0);
+        }
+        if let Some(p) = race.party.as_ref().filter(|p| p.said.1 != self.party_told && me.finished.is_none()) {
+            self.party_told = p.said.1;
+            if !p.said.0.is_empty() {
+                self.say(&p.said.0);
+            }
+        }
+        crate::dakar::draw(ui, gfx, race);
         self.draw_message(ui, gfx, dt);
         self.draw_final_lap(ui, gfx, race, dt);
         if self.show.radar {
@@ -494,7 +517,10 @@ impl Hud {
 
         // Speedometer (0x51dfc0): the bike's speed whichever way it goes
         // (+0xbc, |velocity|), not just along its nose.
-        if bike.airborne() {
+        if let Some(speed) = self.driven {
+            // At the wheel of a vehicle, the vehicle's.
+            self.shown = speed * MPH;
+        } else if bike.airborne() {
             // 0.5 mph a frame at the game's 30 frames a second.
             self.shown = (self.shown - 0.5 * dt * 30.0).max(0.0);
         } else {
@@ -665,6 +691,15 @@ impl Hud {
             stunt.resize(lines.len(), String::new());
             lines = std::array::from_fn(|k| stunt[k].clone());
         }
+        if let Some(p) = &race.party {
+            let names: Vec<String> = (0..race.racers.len()).map(|i| crate::rider_name(race, ui, i)).collect();
+            let points: Vec<f32> = race.racers.iter().map(|r| r.stunt_points).collect();
+            let mut told = p.lines(&race.standings(), &points, &names);
+            told.resize(lines.len() - 1, String::new());
+            for (line, text) in lines[1..].iter_mut().zip(told) {
+                *line = text;
+            }
+        }
         // Moto-Tag's panel (0x520090): the time left, the riders by points
         // in stunt mode (otherwise the player's place and times as IT), and
         // who is IT, or a loose ball.
@@ -718,6 +753,9 @@ impl Hud {
                 me.timing.gate + 1
             };
             lines[5] = format!("{} {gate} / {count}", ui.lang(5037));
+        }
+        if let Some(d) = &race.dakar {
+            lines = crate::dakar::panel(race, d);
         }
         for (text, (x, y)) in lines.iter().zip(LINES) {
             if let Some(t) = ui.cell_text(gfx, text, TEXT, false) {
@@ -873,6 +911,7 @@ impl Hud {
                     1.0,
                 ]
             };
+            let colour = race.party.as_ref().and_then(|p| p.dot(i)).unwrap_or(colour);
             // A 3 pixel dash, two rows high.
             let (cx, cy) = (RADAR_CENTRE.0 + x, RADAR_CENTRE.1 + y);
             ui.fill(gfx, [cx - 1.5, cy - 1.0, 3.0, 2.0], colour);
@@ -892,6 +931,16 @@ impl Hud {
                 ui.line(gfx, at(a), at(b), width, colour);
             }
         };
+        if let Some(p) = &race.party {
+            for (a, b) in p.sides() {
+                line(ui, gfx, spot(a), spot(b), RADAR_COURSE);
+            }
+            for (at, colour) in p.marks(&race.trucks()) {
+                let [x, y] = spot(at);
+                let out = (x.hypot(y) / RADAR_RIM).max(1.0);
+                ui.fill(gfx, [RADAR_CENTRE.0 + x / out - 2.0, RADAR_CENTRE.1 + y / out - 2.0, 4.0, 4.0], colour);
+            }
+        }
         if !race.gates.is_empty() {
             // Baja and Enduro (0x522170): the gate the player heads for in
             // yellow and the one after it in white, each post to post, when
@@ -925,7 +974,7 @@ impl Hud {
     /// is past the bottom.
     fn draw_final_lap(&mut self, ui: &mut Ui, gfx: &mut Gfx, race: &Race, dt: f32) {
         let me = &race.racers[race.player];
-        let lap_race = !race.practice && !race.stunt_event && race.tag.is_none() && race.laps > 0;
+        let lap_race = !race.practice && !race.stunt_event && race.tag.is_none() && race.dakar.is_none() && race.laps > 0;
         if lap_race && !self.final_lap_shown && race.gate_down() && me.finished.is_none() && me.laps + 1 == race.laps {
             self.final_lap_shown = true;
             self.final_lap = Some(0.0);

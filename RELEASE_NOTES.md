@@ -1,3 +1,187 @@
+# OpenMCM2 0.9.20
+
+**Come and say hello on Discord.**
+
+* **OpenMCM2 has a Discord.** Chat with other riders, share tracks, find
+  races and get help: [discord.gg/xvsmdNmJx8](https://discord.gg/xvsmdNmJx8).
+  It's linked from the main menu (bottom left corner), the launcher (next
+  to the version), the browser play page, the website and GitHub.
+* **The tip note comes sooner.** The one-time "a small tip helps" note on
+  the main menu now shows after 2 hours played instead of 5. Still only
+  once, and its × hides it for good.
+
+# OpenMCM2 0.9.19
+
+**Mouse steering works, and riders move more smoothly.**
+
+* **Steer with the mouse.** Picking **Mouse** on Options > Controls now
+  works in races, just like the original: move the mouse left and right to
+  turn the bars (they stay where you leave them), left click for gas, right
+  click for the brake, W and S to lean. The pointer is hidden while you
+  ride and comes back in menus and when you pause. Thanks to
+  **gboy1973gamer** for reporting it
+  ([#349](https://github.com/crspytopgn/openmcm2/issues/349)).
+* **Smoother rider moves** (Enhanced, on by default): riders swing smoothly
+  into and out of turns instead of snapping with each key tap, and bend at
+  the knees and elbows to soak up jump landings, more the harder they land.
+  Looks only, the riding is the same. Switch it off under Bikes and scenery.
+
+# OpenMCM2 0.9.18
+
+**Everything stays with the game.**
+
+* **Saves and downloads live beside the game.** Your settings, profiles,
+  replays, screenshots, the copied game, the Free Pack and other downloads
+  now go in an `OpenMCM2-data` folder next to OpenMCM2 itself. Put the game
+  on another drive and it all stays there. Thanks to **Mungr3ss** for asking
+  ([#346](https://github.com/crspytopgn/openmcm2/issues/346)).
+* **Your old saves come along.** The first time you start this version, the
+  launcher moves them from the old place (`%APPDATA%\MM2`, `~/Library/Application
+  Support/MM2` or `~/.local/share/mm2`). On the same drive that's instant;
+  across drives it shows a progress bar and checks the copy before removing
+  the old files. If the game's folder can't be written to (Program Files,
+  say), they stay where they were.
+* **Playtime no longer gets lost** when the game is closed from Steam,
+  crashes or the power goes. It's written down every minute.
+* **Free Pack bikes sound different from each other.** Each computer rider
+  now gets one of several simulated engines for their class.
+
+# OpenMCM2 0.9.17
+
+**Monster truck fixes.**
+
+* **Trucks no longer vanish.** Six seconds into a race, computer trucks near
+  the front could jump back to the start in plain view. They now race on.
+* A computer truck that slides wide finds its own way back, instead of being
+  put back on the course in front of you.
+* **Whitney Cliffs:** the trucks start on the bridge, not in the canyon under
+  it. Riders put back on a bridge stay on it too.
+* Fan-made trucks with missing body details no longer break when they roll.
+
+# OpenMCM2 0.9.16
+
+**New: monster trucks you can race, on every track.**
+
+* **Race a truck in two clicks.** The launcher and the play page have a new
+  Monster trucks card: **Get free trucks**, then **Race a truck**. It's an
+  add-on, so nothing changes until you want it.
+* **On every map.** Trucks are now in the bike list, so you can drive one in
+  Practice or any race, supercross stadiums too. No more looking for parked
+  trucks.
+* **The computer drives trucks too.** Up to nine race you. Prefer bikes?
+  Turn on **Race trucks against bikes** in Extras.
+* **Four truck games,** in the race mode list. **Truck Tag**: don't be It.
+  **Truck Soccer**: two teams, first to five. **Truck Freestyle**: points for
+  air, flips and rolls. **Summit Rumble**: hold the top of the hill.
+* **Seven free tracks** made for Monster Truck Madness 2, for bikes and
+  trucks. They join the Nationals list.
+* Thanks to **Cale** for the trucks, to **Winterkill, Oops, JDAK, Nrrivas,
+  VJ and ZooN** for the tracks, and to **Juan Pablo Utreras** for OpenPhotex.
+  The trucks and tracks come from openmtm2.github.io, with their leave.
+* Good to know: trucks and the truck games are for single races, not online
+  or split screen, and truck laps don't go on the leaderboards.
+
+# OpenMCM2 0.9.15
+
+**Enhanced runs much faster, and better monster trucks.**
+
+* **Faster Enhanced.** Every Enhanced frame spent a lot of time working
+  out which ground is hidden behind hills. That check is now about 20
+  times cheaper, with the same picture. Browsers gain the most.
+* **Trucks steer straight away.** Your key press used to reach the wheels
+  about a third of a second late, then jump to full lock. The trucks now
+  steer the way Monster Truck Madness 2 does it, on keys and pads.
+* **Trucks slide less.** The tyres now use the grip of MTM2's Rookie skill
+  setting.
+* **MTM2's views.** Change View (C, or D-pad up) goes to the cockpit
+  first, then MTM2's seven chase views. The Helmet Cam button goes
+  straight in and out of the cockpit. The chase camera now follows a
+  turn the way MTM2's does.
+* **Cheaper to draw.** Trucks you can't see are no longer drawn, so
+  Enhanced has less to do on tracks with trucks parked.
+* **Missing tracks explained.** The play page says when the game folder
+  you picked is missing tracks (a Minimum install keeps them on the CD).
+* Good to know: the truck changes haven't been tested on a real pad or
+  in a browser yet. If something feels off, please say so.
+
+# OpenMCM2 0.9.14
+
+**Your laps reach the leaderboards.**
+
+* **Laps after a restart.** If you restarted a race with R, its later
+  laps could be turned down by the leaderboard server, or never show up.
+  They now go up as they should.
+* **Lost laps no longer block you.** The game only sends a lap that
+  beats your best saved on your computer. If that best never made it to
+  the board, none of your slower laps went up after it. The game now
+  checks the board at the start of each race and only saves laps that
+  can go up, so riders who were stuck get their laps on the boards again.
+
+# OpenMCM2 0.9.13
+
+**Dakar mode, and monster trucks.**
+
+* **Dakar mode (extra, off by default).** An 11 km desert rally stage
+  over fast tracks, a dry riverbed, rocks, camel grass, dunes and a
+  village, with the game's own riding. A roadbook on the screen shows
+  the next turns and points to the next waypoint. A missed waypoint adds
+  a minute, speeding in the village adds time, and the best total time
+  wins. It's the last track in the Baja list, for single races and
+  Practice. Your computer builds the stage the first time you ride it.
+* **Monster trucks (extra, off by default).** Monster Truck Madness 2
+  trucks park by the start of the outdoor tracks. In Practice and free
+  roam, press V next to one to drive it with MTM2's own truck physics.
+  C goes in and out of the cab, with MTM2's own cockpit from the free
+  MTM2 trial or your own MTM2 folder.
+* **Get trucks.** The launcher's Tracks page and the browser page fetch
+  eight free trucks by Cale and the free MTM2 trial's four, or use your
+  own. They come from their makers' sites and are never shipped with the
+  game.
+* Thanks to **Juan Pablo Utreras** for OpenPhotex (Apache-2.0), which
+  reads and drives the trucks.
+* Good to know: water doesn't slow the trucks yet, they drive through
+  trees and tents, and driving them in a browser hasn't been tested.
+
+# OpenMCM2 0.9.12
+
+**Split screen, and bind any input you like.**
+
+* **Split screen (extra, off by default).** Up to four players on one
+  PC: the keyboard and each game pad plugged in get a rider of their
+  own in a single race, each with their part of the screen. Split
+  screen races use the original look, and their laps don't go on the
+  leaderboards.
+* **More control bindings (extra, off by default).** Any key, button,
+  stick direction or trigger can be bound to any action, each action
+  gets a second binding, and the race keys (Change View, Helmet Cam,
+  Quick Get-Up, Restart and the rest) can be changed on the Controls
+  page. Off, the Controls page and keys are the original game's.
+* Thanks to **Jake Richardson** (JRichardson-PGE) for building both.
+
+# OpenMCM2 0.9.11
+
+**NVIDIA frame generation, and better pad play.**
+
+* **NVIDIA frame generation (extra, off by default).** On Windows with
+  an NVIDIA RTX card, start the game with `--dlssg` (or `--dlssg=2x`
+  up to `6x`) and NVIDIA's DLSS Frame Generation adds extra frames
+  between the game's own, for a much smoother picture, with Reflex to
+  keep it responsive. It uses DirectX 12 and NVIDIA's Streamline files,
+  which aren't included; `run_fg.ps1` in the source shows how to set them up. Without
+  `--dlssg` nothing changes. Thanks to **Punit Ranjan** (punitr2007)
+  for building it.
+* **Pads.** Start pauses a race, the back button no longer quits the
+  game or leaves a race's screens, sliders step through every tick,
+  and with vibration on, pads rumble when you crash or hit something.
+* **Your own music in races (extra, off by default).** Put songs in
+  the Music folder and a Music Volume slider appears on the Sound page.
+  The original Sound page stays as it was until you do.
+* **Fixed: the Linux AppImage quitting at start** on systems without
+  libxkbcommon-x11.
+* **Live page: filter lap times by engine size.**
+* The game is now also a library other front ends can build on.
+  Thanks to **Stormy-Dev** for that work and the pad changes.
+
 # OpenMCM2 0.9.10
 
 **Enhanced is sharp and smooth in the browser on big screens.**

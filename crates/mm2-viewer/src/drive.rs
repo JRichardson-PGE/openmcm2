@@ -401,6 +401,16 @@ pub struct Drive {
     upset: f32,
     /// Its engine's loop and pitch at rest (crate::drive_sound).
     pub voice: (&'static str, f32),
+    /// A monster truck (crate::mtm_trucks): driven by that game's own
+    /// truck physics.
+    pub truck: Option<Box<crate::mtm_trucks::Ride>>,
+    /// The player looks back (the Reverse Cam's button held).
+    pub look_back: bool,
+    /// At a monster truck's wheel: the turn keys, the stick and the
+    /// triggers as they stand, set each frame before its update.
+    pub hands: crate::mtm_trucks::Hands,
+    /// The way a monster truck's camera looks, rad, easing after it.
+    behind: Option<f32>,
 }
 
 fn right_of(up: Vec3, forward: Vec3) -> Vec3 {
@@ -433,10 +443,21 @@ impl Drive {
         let v = &traffic.cars[index].vehicle;
         let up = v.up.normalize_or(Vec3::Y);
         let forward = (v.heading - up * v.heading.dot(up)).normalize_or(Vec3::Z);
+        // A monster truck stands where it was parked, as the game sets
+        // one down.
+        let truck = crate::mtm_trucks::is_truck(model).then(|| crate::mtm_trucks::Ride::new(model, v.position - up * crate::mtm_trucks::lift(model), forward)).flatten().map(Box::new);
+        let truck_name = truck.as_ref().and_then(|_| crate::mtm_trucks::spec(model)).map(|(_, n)| n);
+        let mut car = car_spec(model);
+        if let Some(t) = &truck {
+            let h = t.params.hubs;
+            car.half_base = ((h[0][2] - h[2][2]).abs() / 2.0) as f32;
+            car.half_track = ((h[0][0] - h[1][0]).abs() / 2.0) as f32 + 1.5;
+            car.top = 100.0;
+        }
         Some(Drive {
             seat: Seat::Car(index),
             kind,
-            name: nice_name(model),
+            name: truck_name.unwrap_or_else(|| nice_name(model)),
             position: v.position,
             forward,
             up: forward.cross(right_of(up, forward)),
@@ -444,14 +465,14 @@ impl Drive {
             velocity: v.velocity,
             spin: Vec3::ZERO,
             sink: 0.0,
-            car: car_spec(model),
+            car,
             air,
             steer: 0.0,
             springs: [0.0; 4],
             rate: 1.0,
             consist,
             scale: Vec3::ONE,
-            big: big(model),
+            big: big(model) || truck.is_some(),
             eye: None,
             time: 0.0,
             home: Mat4::IDENTITY,
@@ -460,6 +481,10 @@ impl Drive {
             key: Mat4::IDENTITY,
             voice: crate::drive_sound::voice(model, kind),
             upset: 0.0,
+            truck,
+            look_back: false,
+            hands: Default::default(),
+            behind: None,
         })
     }
 
@@ -504,6 +529,10 @@ impl Drive {
             key: model.root_turn(time),
             voice: crate::drive_sound::voice(&model.model, c.kind),
             upset: 0.0,
+            truck: None,
+            look_back: false,
+            hands: Default::default(),
+            behind: None,
         }
     }
 
@@ -553,6 +582,7 @@ impl Drive {
             Kind::Plane => format!("Flying the {}: gas for power, lean back to climb, steer to bank. V or D-pad down to get out.", self.name),
             Kind::Hover => format!("Flying the {}: gas to climb, brake to sink, lean to go, steer to turn. V or D-pad down to get out.", self.name),
             Kind::Rail => format!("Driving the {}: gas and brake set the train's speed. V or D-pad down to get out.", self.name),
+            Kind::Car if self.truck.is_some() => format!("Driving the {}. C changes the view. V or D-pad down to get out.", self.name),
             Kind::Car => format!("Driving the {}. V or D-pad down to get out.", self.name),
         }
     }
@@ -584,6 +614,10 @@ impl Drive {
             _ => controls,
         };
         match self.kind {
+            Kind::Car if self.truck.is_some() => {
+                self.truck_step(controls, terrain, world, traffic, dt);
+                self.put_car(traffic);
+            }
             Kind::Car => {
                 // Small steps, for stiff springs.
                 let steps = (dt * 240.0).ceil().max(1.0);
@@ -602,6 +636,159 @@ impl Drive {
                 self.put_car(traffic);
             }
         }
+    }
+
+    /// A monster truck: the game's own step (crate::mtm_trucks), the
+    /// track's walls and buildings holding it back, and put back on its
+    /// wheels when it lies over and stops, as the game's reset does.
+    fn truck_step(&mut self, c: Controls, terrain: &Terrain, world: &World, traffic: &Traffic, dt: f32) {
+        let Some(t) = self.truck.as_mut() else { return };
+        let statics = traffic.first.min(world.solids.len());
+        let (before, _, _) = t.pose();
+        let hands = crate::mtm_trucks::Hands {
+            gas: c.throttle > 0.5,
+            brake: c.brake > 0.5,
+            shift: (c.lean > 0.6, c.lean < -0.6),
+            ..self.hands
+        };
+        t.update(&hands, terrain, world, statics, dt);
+        let (mut at, forward, up) = t.pose();
+        // Into a wall or a building: back out of it, the way into it lost.
+        let right = right_of(up, forward);
+        let half = (self.car.half_base + 2.0, self.car.half_track);
+        let mut hit_normal = None;
+        for (bx, bz) in [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (0.0, 1.0), (0.0, -1.0)] {
+            let corner = right * (bx * half.1) + forward * (bz * half.0) + Vec3::Y * 2.0;
+            // (What is flat enough to drive up is the wheels' to meet.)
+            if let Some(h) = world.crossing_among(before + corner, at + corner, |i| i < statics, true).filter(|h| h.normal.y < 0.7) {
+                hit_normal = Some(Vec3::new(h.normal.x, 0.0, h.normal.z).normalize_or(h.normal));
+                break;
+            }
+        }
+        if let Some(n) = hit_normal {
+            let v = t.velocity();
+            let into = v.dot(n);
+            at = Vec3::new(before.x, at.y, before.z);
+            if into < 0.0 {
+                t.push(at, v - n * into * 1.3);
+            } else {
+                t.push(at, v);
+            }
+        }
+        let (at, forward, up) = t.pose();
+        if up.y < 0.3 && t.velocity().length() < 6.0 {
+            self.upset += dt;
+            if self.upset > 2.0 {
+                self.upset = 0.0;
+                let flat = Vec3::new(forward.x, 0.0, forward.z).normalize_or(Vec3::Z);
+                let floor = crate::traffic::ground_at(terrain, world, statics, at.x, at.z, Some(at.y + 6.0)).0;
+                if let Some(r) = crate::mtm_trucks::Ride::new(&t.model, Vec3::new(at.x, floor, at.z), flat) {
+                    t.replace(r);
+                }
+            }
+        } else {
+            self.upset = 0.0;
+        }
+        self.show_truck();
+    }
+
+    /// Sets a monster truck down at `at` facing `way`, on the track or
+    /// what stands on it, at rest.
+    pub fn put_down(&mut self, at: Vec3, way: Vec3, terrain: &Terrain, world: &World, traffic: &mut Traffic) {
+        let Some(t) = &mut self.truck else { return };
+        let statics = traffic.first.min(world.solids.len());
+        let flat = Vec3::new(way.x, 0.0, way.z).normalize_or(Vec3::Z);
+        let right = right_of(Vec3::Y, flat);
+        // Clear of the highest ground under its wheels.
+        let floor = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (0.0, 0.0)]
+            .map(|(x, z)| at + right * (x * self.car.half_track) + flat * (z * self.car.half_base))
+            .map(|p| crate::traffic::ground_at(terrain, world, statics, p.x, p.z, Some(at.y + 6.0)).0)
+            .into_iter()
+            .fold(f32::MIN, f32::max);
+        if let Some(r) = crate::mtm_trucks::Ride::new(&t.model, Vec3::new(at.x, floor, at.z), flat) {
+            t.replace(r);
+        }
+        (self.behind, self.upset) = (None, 0.0);
+        self.show_truck();
+        self.put_car(traffic);
+    }
+
+    /// The truck for a monster truck game: in a freestyle the pedals tip
+    /// it in the air.
+    pub fn party(&mut self, game: crate::party::Game) {
+        if let Some(t) = &mut self.truck {
+            t.tricks = game == crate::party::Game::Freestyle;
+        }
+    }
+
+    /// Holds a monster truck where it is until its race starts: only its
+    /// springs settle.
+    pub fn hold(&mut self, was: Vec3) {
+        let Some(t) = &mut self.truck else { return };
+        let (at, up) = (t.pose().0, t.velocity().y);
+        t.push(Vec3::new(was.x, at.y, was.z), Vec3::Y * up);
+        self.show_truck();
+    }
+
+    /// Two monster trucks into each other, each as two rounds, front and
+    /// back: pushed apart, and what they closed at shared between them.
+    pub fn bump(&mut self, other: &mut Drive) {
+        const ROUND: f32 = 6.2;
+        const MIDDLE: f32 = 5.5;
+        if self.position.distance(other.position) > 30.0 {
+            return;
+        }
+        let ends = |d: &Drive| [d.position + d.forward * MIDDLE, d.position - d.forward * MIDDLE];
+        let mut deepest: Option<(f32, Vec3)> = None;
+        for a in ends(self) {
+            for b in ends(other) {
+                let away = a - b;
+                let level = Vec3::new(away.x, 0.0, away.z);
+                let deep = ROUND * 2.0 - level.length();
+                if away.y.abs() < 6.0 && deep > 0.0 && deepest.is_none_or(|d| deep > d.0) {
+                    deepest = Some((deep, level.normalize_or(Vec3::X)));
+                }
+            }
+        }
+        let (Some((deep, n)), Some(a), Some(b)) = (deepest, self.truck.as_mut(), other.truck.as_mut()) else { return };
+        let (va, vb) = (a.velocity(), b.velocity());
+        let closing = (vb - va).dot(n).max(0.0) * 0.65;
+        let apart = n * (deep * 0.25).min(0.8);
+        a.push(a.pose().0 + apart, va + n * closing);
+        b.push(b.pose().0 - apart, vb - n * closing);
+    }
+
+    /// Where a monster truck is, for the race it is in.
+    pub fn carried(&self) -> Option<crate::race::Carried> {
+        let t = self.truck.as_ref()?;
+        let (at, forward, up) = (self.position, self.forward, self.up);
+        Some(crate::race::Carried {
+            at: at - up * t.lift(),
+            velocity: t.velocity(),
+            axes: glam::Mat3::from_cols(right_of(up, forward), up, forward),
+            airborne: t.airborne() >= 4.0,
+            half: [self.car.half_track + 1.0, self.car.half_base + 3.0],
+        })
+    }
+
+    /// Puts a monster truck where a tape has it: `place` the ground under
+    /// its middle, going at `velocity`.
+    pub fn play(&mut self, place: Mat4, velocity: Vec3, dt: f32) {
+        let Some(t) = &mut self.truck else { return };
+        t.play(place, velocity, dt);
+        self.show_truck();
+    }
+
+    fn show_truck(&mut self) {
+        let Some(t) = &self.truck else { return };
+        let (at, forward, up) = t.seen();
+        self.position = at;
+        self.forward = forward;
+        self.up = up;
+        self.velocity = t.velocity();
+        self.speed = self.velocity.dot(forward);
+        self.springs = t.springs();
+        self.steer = t.state.controls.steer as f32;
     }
 
     fn put_car(&self, traffic: &mut Traffic) {
@@ -906,8 +1093,21 @@ impl Drive {
         self.speed = self.velocity.length();
     }
 
+    /// How far round its middle the vehicle's shadow reaches, ft: its
+    /// length (or span) and the shadow's slant toward a low sun.
+    pub fn shadow_radius(&self) -> f32 {
+        match self.kind {
+            Kind::Car | Kind::Rail => self.car.half_base.max(self.car.half_track) + if self.truck.is_some() { 6.0 } else { 3.0 },
+            Kind::Plane => if self.big { 60.0 } else { 22.0 },
+            Kind::Hover => if self.big { 70.0 } else { 26.0 },
+        }
+    }
+
     /// The chase camera's eye and target, game coordinates.
     pub fn camera(&mut self, terrain: &Terrain, dt: f32) -> (Vec3, Vec3) {
+        if self.truck.is_some() {
+            return self.truck_camera(terrain, dt);
+        }
         let size = match self.kind {
             Kind::Car | Kind::Rail => self.car.half_base * 2.0 + 6.0,
             Kind::Plane => if self.big { 70.0 } else { 26.0 },
@@ -924,6 +1124,7 @@ impl Drive {
             Kind::Plane => (self.forward * 0.6 + flat * 0.4).normalize(),
             _ => flat,
         };
+        let (back, high, target) = (back, high, self.position + self.forward * 12.0 + Vec3::Y * high * 0.35);
         let want = self.position - behind * back + Vec3::Y * high;
         let eye = match self.eye {
             Some(e) => e.lerp(want, 1.0 - (-5.0 * dt).exp()),
@@ -932,7 +1133,36 @@ impl Drive {
         let floor = crate::ride::ground(terrain, eye.x, eye.z) + 3.0;
         let eye = Vec3::new(eye.x, eye.y.max(floor), eye.z);
         self.eye = Some(eye);
-        (eye, self.position + self.forward * 12.0 + Vec3::Y * high * 0.35)
+        (eye, target)
+    }
+
+    /// A monster truck from outside, in the view picked (crate::mtm_cab),
+    /// as MTM2 has it: always its distance away and looking at the truck,
+    /// only the way it looks easing after the truck's own by four times the
+    /// difference a second. So the truck turns on the screen at once and
+    /// the camera comes round after it.
+    fn truck_camera(&mut self, terrain: &Terrain, dt: f32) -> (Vec3, Vec3) {
+        use std::f32::consts::{PI, TAU};
+        let view = crate::mtm_cab::outside();
+        let truck = self.forward.x.atan2(self.forward.z);
+        // Pointing straight up or down it has no way to face.
+        let level = self.forward.x.hypot(self.forward.z) > 0.05;
+        let looks = match self.behind {
+            Some(now) if level => {
+                let gap = (truck - now + PI).rem_euclid(TAU) - PI;
+                now + gap * (1.0 - (-4.0 * dt).exp())
+            }
+            Some(now) => now,
+            None => truck,
+        };
+        self.behind = Some(looks);
+        let round = looks + view.round + if self.look_back { PI } else { 0.0 };
+        let ahead = Vec3::new(round.sin(), 0.0, round.cos());
+        let eye = self.position - ahead * (view.back * view.pitch.cos()) + Vec3::Y * (view.back * view.pitch.sin());
+        let floor = crate::ride::ground(terrain, eye.x, eye.z) + 3.0;
+        let eye = Vec3::new(eye.x, eye.y.max(floor), eye.z);
+        self.eye = Some(eye);
+        (eye, self.position)
     }
 
     /// Where the bike goes when the player gets out: on the ground beside
@@ -989,6 +1219,8 @@ pub fn nearest_car(traffic: &Traffic, at: Vec3) -> Option<usize> {
         .enumerate()
         // A trailer or wagon has no driver: its cab or tractor does.
         .filter(|(_, c)| c.object.is_some() && c.vehicle.lag <= 0.0)
+        // Monster trucks with their extra, the rest with theirs.
+        .filter(|(_, c)| if crate::mtm_trucks::is_truck(&c.model) { crate::mtm_trucks::on() } else { crate::tweaks::more().drive_vehicles })
         // `MM2_DRIVE_PICK=name`: only models starting so, for tests.
         .filter(|(_, c)| std::env::var("MM2_DRIVE_PICK").map_or(true, |p| c.model.to_ascii_lowercase().starts_with(&p.to_ascii_lowercase())))
         .map(|(i, c)| {

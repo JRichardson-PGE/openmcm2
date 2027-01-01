@@ -661,6 +661,7 @@ impl Pro {
             net: None,
             random_gates: None,
             mascot: c.flags & pc::ADVERTISED != 0,
+            local: Vec::new(),
         }))
     }
 

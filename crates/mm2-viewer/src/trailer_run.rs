@@ -71,6 +71,7 @@ impl App {
                 net: None,
                 random_gates: None,
                 mascot: false,
+                local: Vec::new(),
             },
             event,
         ))

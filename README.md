@@ -21,6 +21,8 @@ own. Point it at the folder of your install (or the CD's `GAME` folder).
 
 Project page: https://crspytopgn.github.io/openmcm2/ · Play in your browser: https://crspytopgn.github.io/openmcm2/play/ · Tools: https://crspytopgn.github.io/openmcm2/tools/
 
+**[Join the OpenMCM2 Discord](https://discord.gg/xvsmdNmJx8)**: chat with other riders, share tracks, find races and get help.
+
 ## New in 0.9: The MM1 Update
 
 **Ride Motocross Madness 1 in OpenMCM2.** Got the first game from 1998?
@@ -92,6 +94,30 @@ back on your bike. The Enduro tracks have the most, and the free tracks have
 a car park by the start plus planes, a helicopter, a blimp and a UFO. Works
 in the download and the browser.
 
+## Add-on: monster trucks
+
+![A monster truck on a soccer pitch](site/img/trucks-poster.jpg)
+
+Turn on **Monster trucks** in Extras and Monster Truck Madness 2 trucks join
+the end of the bike list. Pick one and drive it in Practice or any race, on
+every track and stadium, against trucks the computer drives (or against
+bikes, with **Race trucks against bikes**). They have MTM2's own truck
+physics and engine sounds: springs, tyres, gears and engine. **C** changes
+the view, with MTM2's own cockpit from the trial or your own folder.
+
+Four truck games are in the race mode list, on every track, against
+computer trucks: **Truck Tag** (don't be It), **Truck Soccer** (two teams, first
+to five), **Truck Freestyle** (points for air, flips and rolls) and
+**Summit Rumble** (hold the hill top).
+
+The quickest way in: **Get free trucks**, then **Race a truck**, on the
+launcher's or the play page's first page. The
+trucks come from your own MTM2 folder (fan trucks too), Microsoft's free
+MTM2 trial from the Internet Archive, or eight free trucks from
+[openmtm2.github.io](https://openmtm2.github.io/freepack/). The same site
+has seven free tracks, for trucks and bikes: they join the Nationals list,
+marked MTM2. All are fetched on your own computer; none come with OpenMCM2.
+
 ## No copy of MM2? Play with the free graphics
 
 | | |
@@ -132,7 +158,8 @@ Watch the trailer: https://youtu.be/tT9UaieuCbY · the first showcase video: htt
 
 OpenMCM2 is one fan's project, written with the help of an AI coding
 assistant (Claude Code) and tested ride by ride against the original game.
-Bug reports, reviews and contributions are very welcome.
+Bug reports, reviews and contributions are very welcome, here on
+GitHub or on [Discord](https://discord.gg/xvsmdNmJx8).
 
 ## Support the project
 
@@ -151,9 +178,13 @@ Download a release and start **OpenMCM2** (`OpenMCM2.app` on a Mac,
 copy of Motocross Madness 2: a CD image (`.iso`, `.bin`/`.cue`, `.img`,
 `.mdf`/`.mds`, `.nrg`), the CD itself, the folder it is installed in, or a
 `.zip` of any of these. It copies
-the game's `GAME` folder into the port's user folder
-(`~/Library/Application Support/MM2/GAME` on a Mac, `%APPDATA%\MM2\GAME` on
-Windows, `~/.local/share/mm2/GAME` on Linux). Then pick the look, effects,
+the game's `GAME` folder into `OpenMCM2-data`, a folder beside OpenMCM2
+itself (beside `OpenMCM2.app`, the launcher or the AppImage), where your
+saves, settings and downloads go too, so everything stays on the drive you
+put the game on. Only if that folder can't be written to do they go in your
+user folder instead (`~/Library/Application Support/MM2` on a Mac,
+`%APPDATA%\MM2` on Windows, `~/.local/share/mm2` on Linux); saves from
+older versions there are moved beside the game the first time. Then pick the look, effects,
 full screen, window size and vsync, and press Play. The game itself is
 never downloaded (only Microsoft's free demo, from the Internet Archive,
 when you ask for it): OpenMCM2 ships without any game data.
@@ -287,6 +318,9 @@ the pad is found, and the game says so when one connects mid-ride.
   occlusion, detailed ground, dust, widescreen race display). F3 switches
   between it and the original look while racing; the riding is the same
   either way. See [docs/enhanced-graphics.md](docs/enhanced-graphics.md).
+* `--dakar` adds a desert rally stage at the end of the Baja track list: an
+  11 km loop over fast tracks, a dry riverbed, rocks and dunes, with a
+  roadbook, waypoints and time penalties. The riding is the same.
 * `--hires <pack>` uses a high-resolution texture pack that you make
   yourself from your own copy of the game. See
   [docs/hires-textures.md](docs/hires-textures.md). Packs are never shared
@@ -380,9 +414,26 @@ MM2_DATA="/path/to/Motocross Madness 2" cargo test
   the terrain line and grass fixes, display settings in the game, the
   launcher's look, ray tracing, night races, TAA, forgiving landings and
   more. Thank you, Daniel.
+* Punit Ranjan ([punitr2007](https://github.com/punitr2007)) added NVIDIA
+  frame generation (`--dlssg`). Stormy-Dev made the game a library other
+  front ends can build on, and improved pad play. Thank you both.
+* Jake Richardson ([JRichardson-PGE](https://github.com/JRichardson-PGE))
+  added split screen and the More control bindings extra. Thank you, Jake.
 
 * Mike McCue's Harmonic Cycle tracks (2000 to 2003) are listed in the
   launcher's Classic tracks card with his name on them. Thank you, Mike.
+
+* The Monster trucks extra uses Juan Pablo Utreras's
+  [OpenPhotex](https://github.com/juanputrerasm/OpenPhotex) (Apache-2.0,
+  in `vendor/openphotex` with its licence) to read MTM2's trucks and drive
+  them with MTM2's truck physics. The eight free trucks are Cale's HD Truck
+  Pack 2.1, downloaded from the OpenMTM2 project's site with his leave, with
+  that pack's engine sounds (Freesound recordings, CC0). So are its seven
+  tracks, with their authors' leave: Cliffside and Wake Up! by Winterkill,
+  Gollypop by Oops, JDAK's Jaunt by JDAK, La Julia by Nrrivas, Lakebed
+  Extreme by VJ and Zo0NeTTe EURO by ZooN. MTM2's own engine
+  sounds and cab view come from the free MTM2 trial or the player's own copy,
+  on their machine. Thank you all.
 
 * The Indeo 5 decoder in `crates/mm2-indeo` is a port of
   [FFmpeg](https://ffmpeg.org)'s, by Maxim Poliakovski, and keeps FFmpeg's
@@ -427,5 +478,6 @@ the [MIT licence](LICENSE-MIT), at your option, except `crates/mm2-indeo`,
 which is under the GNU LGPL 2.1 or later
 ([COPYING.LGPLv2.1](crates/mm2-indeo/COPYING.LGPLv2.1)). The full source of
 every release is here, so release builds can always be rebuilt with a changed
-copy of that crate. Unless you state otherwise, any contribution you submit is
+copy of that crate. `vendor/openphotex` is OpenPhotex's own code under the
+Apache License 2.0 only ([vendor/openphotex/LICENSE](vendor/openphotex/LICENSE)). Unless you state otherwise, any contribution you submit is
 dual licensed as above.

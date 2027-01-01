@@ -1,4 +1,4 @@
-//! The launcher's settings, kept in `launcher.ini` beside the port's own
+//! The launcher's settings, kept in `launcher.ini` with the port's own
 //! saves, and the command line they make for `mm2-viewer`: shared by the
 //! launcher, which edits them, and the game, which starts with them when
 //! run on its own.
@@ -98,7 +98,7 @@ pub fn fitting(sizes: &[(u32, u32, &str)], monitor: Option<(u32, u32)>) -> Optio
 }
 
 /// The folder a front end chose (see [`set_user_dir`]).
-static USER_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+pub(crate) static USER_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Keeps the saves in `dir` from now on, above `MM2_USER_DIR`: for a
 /// front end with no home folder (a games console). Only the first call
@@ -108,30 +108,18 @@ pub fn set_user_dir(dir: PathBuf) -> bool {
 }
 
 /// The folder the port keeps its saves in (the same as `mm2-viewer`'s),
-/// where the launcher puts the copied game and its settings too: the one
-/// [`set_user_dir`] chose, else `MM2_USER_DIR`, else the system's place.
+/// where the launcher puts the copied game, its downloads and its
+/// settings too: the one [`set_user_dir`] chose, else `MM2_USER_DIR`, else
+/// [`place::DATA_FOLDER`] beside the game (see [`place`] for when it is
+/// the system's place instead).
 pub fn user_dir() -> PathBuf {
     if let Some(dir) = USER_DIR.get() {
         return dir.clone();
     }
-    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
-    if let Some(dir) = env("MM2_USER_DIR") {
-        return dir;
+    if let Some(dir) = std::env::var_os("MM2_USER_DIR") {
+        return PathBuf::from(dir);
     }
-    if cfg!(target_os = "macos") {
-        if let Some(home) = env("HOME") {
-            return home.join("Library/Application Support/MM2");
-        }
-    } else if cfg!(windows) {
-        if let Some(app) = env("APPDATA") {
-            return app.join("MM2");
-        }
-    } else if let Some(data) = env("XDG_DATA_HOME") {
-        return data.join("mm2");
-    } else if let Some(home) = env("HOME") {
-        return home.join(".local/share/mm2");
-    }
-    PathBuf::from("mm2-user")
+    place::find()
 }
 
 /// Where the bikes' and riders' paints sharpened on this computer are
@@ -330,7 +318,7 @@ pub fn parse_difficulty(text: &str) -> Option<[[u32; 3]; 4]> {
     (n.len() == 12 && n.iter().all(|v| (1..=MOST_STEP).contains(v))).then_some(t)
 }
 
-pub const UPGRADES: [(&str, &str, bool); 50] = [
+pub const UPGRADES: [(&str, &str, bool); 51] = [
     ("lighting", "Per-pixel lighting", true),
     ("shadows", "Sun shadows", true),
     ("distance", "Far draw distance and haze", true),
@@ -398,6 +386,7 @@ pub const UPGRADES: [(&str, &str, bool); 50] = [
     ("menus", "Sharper menu art", true),
     ("flap", "Jerseys flap in the wind", true),
     ("helmet", "Real helmet cam", true),
+    ("ease", "Smoother rider moves", true),
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -641,6 +630,30 @@ pub struct More {
     /// pad plugged in (and the keyboard), up to four, each with a part of
     /// the screen (`--split-screen`).
     pub split_screen: bool,
+    /// Split screen: the keyboard rides a bike of its own (on), or goes
+    /// with the first pad's player, so only pads get riders
+    /// (`--split-keyboard-shared`).
+    pub split_keyboard_rider: bool,
+    /// Dakar mode: the desert rally stages, with their roadbook and
+    /// waypoints, listed with the Baja's tracks (`--dakar`).
+    pub dakar: bool,
+    /// More control bindings: a second binding for each action, any pad
+    /// input (a stick's side, a trigger) for any action, and the race keys
+    /// on the Controls page (`binds.ini`; `--more-binds`). Off, the
+    /// Controls page and the race keys are the original game's.
+    pub more_binds: bool,
+    /// Monster trucks: Monster Truck Madness 2's trucks are in the Bike &
+    /// Rider list, to race on any track with that game's own truck physics
+    /// (`--monster-trucks`). The trucks come from the player's own MTM2
+    /// folder ([`More::mtm2_folder`]), the MTM2 trial or the free trucks,
+    /// all downloaded on the player's computer.
+    pub monster_trucks: bool,
+    /// In a monster truck, the computer's riders stay on bikes
+    /// (`--bike-rivals`); off, they drive trucks too.
+    pub bike_rivals: bool,
+    /// The player's own Monster Truck Madness 2 folder (`--mtm2-folder=`):
+    /// its trucks, and the fan trucks added to it. Empty: none.
+    pub mtm2_folder: String,
 }
 
 /// Gyro steering's widest full-lock tilt, degrees.
@@ -691,6 +704,12 @@ impl Default for More {
             own_ai_riders: false,
             spawn_markers: false,
             split_screen: false,
+            split_keyboard_rider: true,
+            dakar: false,
+            more_binds: false,
+            monster_trucks: false,
+            bike_rivals: false,
+            mtm2_folder: String::new(),
         }
     }
 }
@@ -749,6 +768,12 @@ impl More {
             "own_ai_riders" => self.own_ai_riders = yes,
             "spawn_markers" => self.spawn_markers = yes,
             "split_screen" => self.split_screen = yes,
+            "split_keyboard_rider" => self.split_keyboard_rider = yes,
+            "dakar" => self.dakar = yes,
+            "more_binds" => self.more_binds = yes,
+            "monster_trucks" => self.monster_trucks = yes,
+            "bike_rivals" => self.bike_rivals = yes,
+            "mtm2_folder" => self.mtm2_folder = v.trim().to_string(),
             _ => return false,
         }
         true
@@ -757,7 +782,7 @@ impl More {
     fn text(&self) -> String {
         let b = |v: bool| if v { "1" } else { "0" };
         format!(
-            "own_skins={}\nall_gear={}\ntrack_filter={}\npad_dead_zone={}\npad_sensitivity={}\npad_smoothing={}\npad_curve={}\ngyro_steer={}\nfps_cap={}\nfxaa={}\nsharpen={}\nriders={}\nleaderboards={}\nleaderboard_url={}\nlobby_downloads={}\nlist_races={}\noriginal_lan={}\nshare_playtime={}\nbuilder_menu={}\nfreshen_sounds={}\ndrive_vehicles={}\nonline_ghosts={}\nwhistle={}\nphoto_mode={}\nbig_head={}\nreplay_editor={}\ncut_content={}\ndemo_tracks={}\nfree_tracks={}\nphysics_studio={}\nphysics={}\nintro_video={}\nmm1_folder={}\nown_ai_riders={}\nspawn_markers={}\nsplit_screen={}\n",
+            "own_skins={}\nall_gear={}\ntrack_filter={}\npad_dead_zone={}\npad_sensitivity={}\npad_smoothing={}\npad_curve={}\ngyro_steer={}\nfps_cap={}\nfxaa={}\nsharpen={}\nriders={}\nleaderboards={}\nleaderboard_url={}\nlobby_downloads={}\nlist_races={}\noriginal_lan={}\nshare_playtime={}\nbuilder_menu={}\nfreshen_sounds={}\ndrive_vehicles={}\nonline_ghosts={}\nwhistle={}\nphoto_mode={}\nbig_head={}\nreplay_editor={}\ncut_content={}\ndemo_tracks={}\nfree_tracks={}\nphysics_studio={}\nphysics={}\nintro_video={}\nmm1_folder={}\nown_ai_riders={}\nspawn_markers={}\nsplit_screen={}\ndakar={}\nmore_binds={}\nmonster_trucks={}\nbike_rivals={}\nmtm2_folder={}\nsplit_keyboard_rider={}\n",
             b(self.own_skins),
             b(self.all_gear),
             b(self.track_filter),
@@ -794,6 +819,12 @@ impl More {
             b(self.own_ai_riders),
             b(self.spawn_markers),
             b(self.split_screen),
+            b(self.dakar),
+            b(self.more_binds),
+            b(self.monster_trucks),
+            b(self.bike_rivals),
+            self.mtm2_folder,
+            b(self.split_keyboard_rider),
         )
     }
 
@@ -826,6 +857,11 @@ impl More {
             (self.own_ai_riders, "--own-ai-riders"),
             (self.spawn_markers, "--spawn-markers"),
             (self.split_screen, "--split-screen"),
+            (!self.split_keyboard_rider, "--split-keyboard-shared"),
+            (self.dakar, "--dakar"),
+            (self.more_binds, "--more-binds"),
+            (self.monster_trucks, "--monster-trucks"),
+            (self.bike_rivals, "--bike-rivals"),
         ] {
             if on {
                 a.push(flag.to_string());
@@ -853,6 +889,9 @@ impl More {
         }
         if !self.mm1_folder.is_empty() {
             a.push(format!("--mm1-folder={}", self.mm1_folder));
+        }
+        if !self.mtm2_folder.is_empty() {
+            a.push(format!("--mtm2-folder={}", self.mtm2_folder));
         }
         if self.leaderboard_url != LEADERBOARD_URL {
             // Empty: kept on this computer only.
@@ -902,6 +941,11 @@ impl More {
             own_ai_riders: has("--own-ai-riders"),
             spawn_markers: has("--spawn-markers"),
             split_screen: has("--split-screen"),
+            split_keyboard_rider: !has("--split-keyboard-shared"),
+            dakar: has("--dakar"),
+            more_binds: has("--more-binds"),
+            monster_trucks: has("--monster-trucks"),
+            bike_rivals: has("--bike-rivals"),
             physics_studio: value("--physics").is_some_and(|v| !physics::Setup::from_text(v).is_original()),
             physics: value("--physics").map_or(physics::Setup::ORIGINAL, physics::Setup::from_text),
             ..d.clone()
@@ -918,6 +962,7 @@ impl More {
             ("--leaderboard-url", "leaderboard_url"),
             ("--intro-video", "intro_video"),
             ("--mm1-folder", "mm1_folder"),
+            ("--mtm2-folder", "mtm2_folder"),
         ] {
             if let Some(v) = value(flag) {
                 m.read(key, v);
@@ -1440,6 +1485,7 @@ pub mod code;
 pub mod laps;
 pub mod library;
 pub mod physics;
+pub mod place;
 pub mod playtime;
 pub mod races;
 pub mod release;
@@ -1674,6 +1720,12 @@ mod tests {
             own_ai_riders: true,
             spawn_markers: true,
             split_screen: true,
+            split_keyboard_rider: false,
+            dakar: true,
+            more_binds: true,
+            monster_trucks: true,
+            bike_rivals: true,
+            mtm2_folder: "/games/Monster Truck Madness 2".into(),
         };
         s.free_graphics = true;
         s.freepack = Some("/packs/free".into());

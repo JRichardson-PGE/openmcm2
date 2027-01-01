@@ -22,6 +22,7 @@ mod shared;
 mod shortcut;
 mod steam;
 mod tracks;
+mod trucks;
 mod update;
 
 use eframe::egui;
@@ -36,6 +37,8 @@ use std::time::Duration;
 /// Where the Updates page's donate buttons go.
 const KOFI_URL: &str = "https://ko-fi.com/crspytopgn";
 const SPONSOR_URL: &str = "https://github.com/sponsors/crspytopgn";
+/// The OpenMCM2 Discord invite (it doesn't expire), the sidebar's link.
+const DISCORD_URL: &str = "https://discord.gg/xvsmdNmJx8";
 
 /// The window icon and the logo at the top (drawn from `assets/icon/*.svg`).
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/icon-256.png");
@@ -44,6 +47,25 @@ const LOGO_PNG: &[u8] = include_bytes!("../../../assets/icon/logo-dark.png");
 fn main() -> eframe::Result {
     // `--import PATH [DEST]`: sets up the game data without the window.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Saves from before they were kept beside the game go there now:
+    // at once on the same drive; across drives, copied with the window
+    // showing how it's going.
+    let moving = Arc::new(settings::place::Progress::default());
+    let headless = args.first().is_some_and(|a| a == "--import" || a == "--play");
+    let _ = settings::place::move_beside_game(!headless, &moving);
+    let moving = settings::place::pending_move().map(|_| {
+        let p = moving.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = settings::place::move_beside_game(false, &p) {
+                *p.error.lock().unwrap() = Some(e.to_string());
+            }
+            p.finished.store(true, Ordering::Relaxed);
+        });
+        moving
+    });
+    if moving.is_none() {
+        use_user_dir();
+    }
     if args.first().is_some_and(|a| a == "--import") {
         std::process::exit(import_only(&args[1..]));
     }
@@ -65,7 +87,73 @@ fn main() -> eframe::Result {
             .with_icon(eframe::icon_data::from_png_bytes(ICON_PNG).expect("built-in icon")),
         ..Default::default()
     };
-    eframe::run_native("OpenMCM2", options, Box::new(|cc| Ok(Box::new(Launcher::new(cc)))))
+    eframe::run_native(
+        "OpenMCM2",
+        options,
+        Box::new(|cc| {
+            look::apply(&cc.egui_ctx);
+            let launcher = moving.is_none().then(|| Launcher::new(&cc.egui_ctx));
+            Ok(Box::new(Start { moving, launcher }))
+        }),
+    )
+}
+
+/// Fixes the folder for everything for the game this starts too, so both
+/// use the same one.
+fn use_user_dir() {
+    std::env::set_var("MM2_USER_DIR", settings::user_dir());
+}
+
+/// The launcher, once any saves from before have been copied beside the
+/// game.
+struct Start {
+    moving: Option<Arc<settings::place::Progress>>,
+    launcher: Option<Launcher>,
+}
+
+impl eframe::App for Start {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(p) = &self.moving {
+            if !p.finished.load(Ordering::Relaxed) {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+            let error = p.error.lock().unwrap().take();
+            self.moving = None;
+            use_user_dir();
+            let mut l = Launcher::new(ctx);
+            if let Some(e) = error {
+                l.note = Some((format!("Couldn't move your saves next to the game ({e}). They're still in {}.", settings::user_dir().display()), true));
+            }
+            self.launcher = Some(l);
+        }
+        if let Some(l) = &mut self.launcher {
+            l.logic(ctx, frame);
+        }
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(l) = &mut self.launcher {
+            l.raw_input_hook(ctx, raw);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Some(l) = &mut self.launcher {
+            return l.ui(ui, frame);
+        }
+        let Some(p) = &self.moving else { return };
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(look::BG).inner_margin(40)).show(ui, |ui| {
+            ui.add_space(ui.available_height() * 0.3);
+            ui.heading("Moving your saves next to the game…");
+            ui.add_space(8.0);
+            let total = p.total.load(Ordering::Relaxed).max(1);
+            let done = p.done.load(Ordering::Relaxed);
+            ui.add(egui::ProgressBar::new(done as f32 / total as f32).show_percentage());
+            ui.label(look::weak(format!("{} of {} MB. Only this once.", done >> 20, total >> 20)))
+                .on_hover_text("OpenMCM2 now keeps its saves, settings and downloads in the OpenMCM2-data folder beside the game, so they stay on the same drive. Your old ones are copied there once, then removed from the old place.");
+        });
+    }
 }
 
 /// SteamOS's Game Mode (and other gamescope sessions): one app on the
@@ -162,6 +250,8 @@ struct Launcher {
     demo_download: Option<Arc<freepack::Progress>>,
     /// The first Motocross Madness's demo being downloaded and unpacked.
     mm1_download: Option<Arc<freepack::Progress>>,
+    /// Monster trucks being downloaded (the MTM2 trial's or the free ones).
+    trucks_download: Option<Arc<freepack::Progress>>,
     /// A newer Free Pack, once looked for.
     pack_update: Slot<Option<freepack::Update>>,
     /// The new look menus alone being downloaded or updated.
@@ -492,6 +582,8 @@ impl Tracks {
 /// A file in the OpenMCM2 folder that says the starter set was turned
 /// down ("No thanks"), so the Play page stops suggesting it.
 const STARTER_NO: &str = "starter-set-no-thanks.txt";
+/// There once the player has hidden the Play page's monster trucks card.
+const TRUCKS_NO: &str = "monster-trucks-seen.txt";
 
 fn starter_declined() -> bool {
     settings::user_dir().join(STARTER_NO).is_file()
@@ -560,8 +652,7 @@ enum Update {
 }
 
 impl Launcher {
-    fn new(cc: &eframe::CreationContext) -> Launcher {
-        look::apply(&cc.egui_ctx);
+    fn new(ctx: &egui::Context) -> Launcher {
         let install = match update::current() {
             Some(_) => update::Install::here(),
             None => Err("this copy was built from source, so it doesn't update itself".into()),
@@ -570,7 +661,7 @@ impl Launcher {
             i.tidy();
         }
         let mut l = Launcher::with(Settings::load(), install);
-        l.pad = Some(pad::PadKeys::start(cc.egui_ctx.clone()));
+        l.pad = Some(pad::PadKeys::start(ctx.clone()));
         if cfg!(target_os = "linux") {
             steam::follow_move();
             l.steam = steam::state();
@@ -629,6 +720,7 @@ impl Launcher {
             pack_download: None,
             demo_download: None,
             mm1_download: None,
+            trucks_download: None,
             pack_update: Arc::new(Mutex::new(None)),
             menus_download: None,
             menus_update: Arc::new(Mutex::new(None)),
@@ -865,6 +957,23 @@ impl Launcher {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
+        if let Some(p) = self.trucks_download.clone() {
+            let r = p.result.lock().unwrap().take();
+            if let Some(r) = r {
+                match r {
+                    Ok(_) => {
+                        // Downloaded trucks are for driving: the extra goes on.
+                        self.settings.more.monster_trucks = true;
+                        let _ = self.settings.save();
+                        self.note = Some((p.stage.lock().unwrap().clone(), false));
+                    }
+                    Err(e) => self.note = Some((e, true)),
+                }
+                self.trucks_download = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
         if let Some(p) = self.pack_import.clone() {
             let r = p.result.lock().unwrap().take();
             if let Some(r) = r {
@@ -1009,7 +1118,8 @@ impl Launcher {
             || self.pack_download.is_some()
             || self.menus_download.is_some()
             || self.demo_download.is_some()
-            || self.mm1_download.is_some();
+            || self.mm1_download.is_some()
+            || self.trucks_download.is_some();
         egui::Panel::left("nav")
             .exact_size(236.0)
             .resizable(false)
@@ -1062,7 +1172,17 @@ impl Launcher {
             self.exit_button(ui, busy);
             ui.add_space(6.0);
             let version = update::current().map_or("Built from source".to_string(), |v| format!("OpenMCM2 {v}"));
-            ui.label(look::weak(version));
+            // The version, and the Discord link beside it.
+            ui.horizontal(|ui| {
+                ui.label(look::weak(version));
+                if ui
+                    .add(egui::Button::new(look::with(look::icon::ICON_GROUPS, "Discord")).frame(false))
+                    .on_hover_text(format!("Join the OpenMCM2 Discord: chat, share tracks, find races. Opens {DISCORD_URL}"))
+                    .clicked()
+                {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(DISCORD_URL));
+                }
+            });
             ui.add_space(6.0);
             let can = self.can_play() && !busy;
             if ui
@@ -1222,6 +1342,7 @@ impl Launcher {
                 ui.add_space(8.0);
             }
         }
+        self.new_trucks_card(ui, busy);
         self.starter_card(ui, busy);
         self.make_card(ui, busy);
         // The first game: where it was found, or how to add it.
@@ -2187,7 +2308,9 @@ impl Launcher {
             slider(ui, "Air braking", "How much braking in the air shortens your flight. 0% is the original game. Laps go on the leaderboards only at 0%.", &mut s.air_brake, 0..=mm2_settings::AIR_MOST, 10.0, "%");
             tile(ui, &mut s.clean_starts, "Cleaner starts", "The computer riders keep their order across the gate off the start, so fewer pile into each other.");
             tile(ui, &mut s.more.spawn_markers, "Practice spawn markers", "In Practice, M drops a marker where you stand, 1 to 9 puts you back on that marker, J on the next one, and Shift+M takes away the nearest. Each track keeps its own, and you can share them below. A session you jump in sends no laps to the leaderboards. Off is the original game.");
-            tile(ui, &mut s.more.split_screen, "Split screen", "Off unless you turn it on. Single races (not network races or replays) are shared out on one screen: the keyboard and each game pad plugged in gets a rider of its own, up to four, taking the place of computer riders. With as many pads as players, the first player has the keyboard too. Each player rides with the first profile's bike and controls. Split screen races use the original look (no enhanced graphics), and their laps don't go on the leaderboards.");
+            tile(ui, &mut s.more.split_screen, "Split screen", "Off unless you turn it on. (For split screen with a choice of who rides and on what bike, use the Split Screen button on the game's Multiplayer menu instead: it needs no switch.) Single races (not network races or replays) are shared out on one screen: the keyboard and each game pad plugged in gets a rider of its own, up to four, taking the place of computer riders. With as many pads as players, the first player has the keyboard too. Each player rides with the first profile's bike and controls. Split screen races use the original look (no enhanced graphics), and their laps don't go on the leaderboards.");
+            tile(ui, &mut s.more.split_keyboard_rider, "Split screen: keyboard gets its own rider", "On unless you turn it off. With the Split screen switch above, the keyboard gets a rider of its own. Off, only the game pads get riders and the keyboard works the first player's. (The Split Screen button on the game's Multiplayer menu doesn't need either switch: there each player presses START on their controller to join, or Space for the keyboard.)");
+            tile(ui, &mut s.more.more_binds, "More control bindings", "Off unless you turn it on. The Controls page gets a second binding for each action, any key, button, stick direction or trigger works for any action, and the race keys (Change View, Helmet Cam, Quick Get-Up, Restart and the rest) can be changed. Off is the original game's Controls page and keys.");
             tile(ui, &mut s.one_lap, "One-lap races", "National and Supercross races can be 1 lap long (the original starts at 2). A 1-lap race sends no leaderboard lap, as laps count from lap 2.");
             look::note(ui, "Difficulty: in the game's Tweaks.", "The difficulty table is in the game: Options, Tweaks..., Difficulty... Most extras here are also in the game: Options, then Tweaks... at the bottom.");
         });
@@ -2228,6 +2351,7 @@ impl Launcher {
             tile(ui, &mut s.more.all_gear, "All gear in every event", "The bikes and outfits the Pro Circuit gives out, in single races too.");
             tile(ui, &mut s.more.cut_content, "Cut content", "Things the original's files hold but the game never shows. Two bikes it never lists: a KTM 520EXC in its own black and white flame graphics, and a Yamaha YZ400F (the YZ426F's paint as it was for the older 400). A rider suit no list names (yellow and blue with a red skull and crossbones). And the replay player's full controls (fast forward, rewind, frame by frame and dragging the time bar), which the original hides unless a secret registry setting is on. Also the original's hidden developer keys: Ctrl+F freezes the race and holds the camera (Ctrl+Q then moves the point it looks at with the number pad, E steps one frame), and holding ` (the key left of 1) and pressing D shows the developer overlay's pages (frame times, then the bike's place, heading and time to 60 mph), off after the last. Off, replays have only the original's play, pause, camera and rider buttons, as in MM2 (the Replay editor brings the full controls back too). Uses your own MM2 files.");
             tile(ui, &mut s.more.track_filter, "Track filter", "All tracks, the base game's or only the ones you added, on the event page.");
+            tile(ui, &mut s.more.dakar, "Dakar mode", "A desert rally stage with the original's riding: about 11 km over fast tracks, a dry riverbed, rocks, camel grass, dunes and a village with a speed limit. A roadbook on the screen shows the way. Missed waypoints and speeding add time. It is at the end of the Baja track list, in single races and Practice. Off is the original game.");
             tile(ui, &mut s.more.big_head, "Big Head", "Every rider's head (and helmet) grows to over twice its size, like the big-head cheats of old games. Only the look changes, not the riding. Off is the original game. Your laps still go on the leaderboards.");
             tile(ui, &mut s.more.drive_vehicles, "Drive the scenery", "In Practice and free roam, press V (or the pad's D-pad down) next to one of a track's cars, trucks or trains to get in and drive it, or press V anywhere to jump into the nearest plane, helicopter or blimp in the sky and fly it. Each one has its own springs, weight, power and grip. Each one sounds like what it is, and your bike goes quiet meanwhile. V again puts you back on your bike beside it. The Enduro tracks (Airfield, Farm, Open Pit, Ski Lodge, Trailer) have the most, and the free tracks get a car park by the start and planes, a helicopter, a blimp and a UFO out on open ground.");
             tile(ui, &mut s.more.free_tracks, "Our own free tracks", "The tracks we made for the Free Pack, in the single race and multiplayer track lists. Off, they only show for an event that has no other track, so add player-made tracks (the starter set on the Tracks page) to ride those instead. The Pro Circuit with the Free Pack and races hosted on one of them work either way.");
@@ -2949,6 +3073,7 @@ impl Launcher {
         });
         ui.add_space(8.0);
         self.mm1_card(ui, busy);
+        self.trucks_card(ui, busy);
         // Tracks go into the game folder and the Free Pack's folder, so
         // they're in the track lists with either graphics.
         let homes: Vec<std::path::PathBuf> = [self.settings.game.clone(), self.settings.freepack.clone()].into_iter().flatten().collect();
@@ -3422,7 +3547,7 @@ const EFFECT_GROUPS: [(&str, &[&str]); 5] = [
     ("Light and shadow", &["raytracing", "lighting", "shadows", "hillshade", "cloudshade", "contact", "ao", "skylight", "bounce", "pbr", "shafts", "litair", "air", "bloom", "ssr", "nightlights", "filmic", "lightning"]),
     ("Ground and grass", &["ground", "closeup", "tiling", "relief", "smooth", "grass", "wind", "ruts", "gouges", "distance", "far", "impostors"]),
     ("Dirt and mud", &["dust", "roost", "mud", "heat"]),
-    ("Bikes and scenery", &["bikes", "curves", "flap", "helmet", "scenery", "cinematic"]),
+    ("Bikes and scenery", &["bikes", "curves", "flap", "ease", "helmet", "scenery", "cinematic"]),
     ("Speed and sharpness", &["dynamic", "reuse", "fsr", "sgsr", "supersample", "deband", "menus"]),
 ];
 
@@ -3618,6 +3743,7 @@ fn effect_about(name: &str) -> &'static str {
         "relief" => "The dirt, stones and ruts near the bike get real depth: they hide behind each other as you look across them, instead of looking painted flat. Only close to the camera. Costs a little, so High and up.",
         "impostors" => "Far-off trees are drawn from pictures of their own 3D model taken from many sides, so they still look round and solid from any angle instead of a flat card. Pictures taken once as the track loads. Can even save frame rate.",
         "heat" => "Hot air from each bike's exhaust gently bends what is behind it, as on a warm day: rising over a bike standing still, streaming back behind a moving one. The bike itself stays sharp. Only near the camera, fainter in the rain. Costs next to nothing.",
+        "ease" => "The rider's body and the bars swing smoothly into a turn and back out of it, as a real rider's do, instead of jumping with each tap of the keys, and the rider bends at the knees and elbows to soak up a jump's landing, more the harder it lands. Looks only, the riding is the same. Costs nothing.",
         "helmet" => "You see from your own eyes inside the helmet in the Helmet Cam (F1): your gloves on the bars, the head steady with the horizon nearly level, looking a little into the turns, a touch wider at speed, the goggles' edge faint round the view. Only the camera, the riding is the same. Costs nothing.",
         "flap" => "The rider's jersey and pants flap in the wind as you ride, more the faster you go: pressed flat on the side facing the wind, billowing at the back, under the arms and on the sleeves, the way the air really comes from (sliding, jumping, crashing). Still when stopped; helmet, gloves and boots stay put. Looks only, the riding is the same. Costs next to nothing.",
         "lightning" => "In a rain race, now and then a flash of lightning lights up the sky and the track for a moment. Only when it rains, on open-air tracks. Costs nothing.",
@@ -4125,6 +4251,173 @@ impl Launcher {
                 let stage = p.stage.lock().unwrap().clone();
                 ui.label(look::weak(if total > 1 << 20 { format!("{stage} {} of {} MB", done >> 20, total >> 20) } else { stage }));
             }
+        });
+    }
+}
+
+const ABOUT_TRUCKS: &str = "An add-on, off unless you turn it on. Monster Truck Madness 2 trucks go at the end of the bike list, as Monster Truck: NAME. Pick one and drive it in Practice or any race, on every track and stadium, with MTM2's own truck physics (its springs, tyres, gears and engine) and engine sounds. Race computer-driven trucks, or pick Truck Tag, Truck Soccer, Truck Freestyle or Summit Rumble in the race mode list. C (or the pad's D-pad up) changes the view, the cockpit first. The trucks come from your own MTM2 folder (with any fan trucks you added to it), the free MTM2 trial or the free trucks below. They stay on your computer and are never shared. Laps in a truck don't go on the leaderboards.";
+const ABOUT_BIKE_RIVALS: &str = "When you drive a truck, the computer drives trucks against you (up to nine). Turn this on to race a truck against bikes instead. Moto-Tag, Dakar, split screen and online races always have bikes.";
+const ABOUT_TRUCKS_TRIAL: &str = "Microsoft's free 1998 trial of Monster Truck Madness 2, downloaded from the Internet Archive (18 MB). Only its trucks, sounds and cockpit are kept: Executioner, Firestone, Snake Bite and Stinger, with MTM2's own engine sounds and cab view for every truck.";
+const ABOUT_TRUCKS_FREE: &str = "Eight trucks made by Cale (HD Truck Pack 2.1, repainted), from the standalone pack of the MTM2 remake at openmtm2.github.io, used with his leave, and the pack's engine sounds (free recordings), used when you have no MTM2 sounds. Downloaded from their site (16 MB).";
+const ABOUT_FREE_TRACKS: &str = "Seven Monster Truck Madness 2 tracks: Cliffside and Wake Up! by Winterkill, Gollypop by Oops, JDAK's Jaunt by JDAK, La Julia by Nrrivas, Lakebed Extreme by VJ and Zo0NeTTe EURO by ZooN. From the standalone pack of the MTM2 remake at openmtm2.github.io, used with their authors' leave. They join the Nationals list, marked MTM2, for trucks and bikes. Your computer builds them the first time that list opens. Laps on them don't go on the leaderboards. Downloaded from their site (47 MB).";
+
+impl Launcher {
+    /// The monster trucks add-on, on the first page until it's hidden:
+    /// one button gets the free trucks, the next races one.
+    fn new_trucks_card(&mut self, ui: &mut egui::Ui, busy: bool) {
+        use look::icon;
+        if settings::user_dir().join(TRUCKS_NO).is_file() {
+            return;
+        }
+        let (trial, free, own) = trucks::found(&self.settings.more.mtm2_folder);
+        let have = trial || free || own.is_some_and(|n| n > 0);
+        let ready = self.can_play() && !busy && self.running.is_none();
+        let (mut get, mut race, mut more, mut hide) = (false, false, false, false);
+        look::card(ui, icon::ICON_SPORTS_MOTORSPORTS, "Monster trucks", |ui| {
+            look::tag(ui, "New");
+            look::note(ui, "Race them on any track, or play truck soccer, tag, freestyle and Summit Rumble.", ABOUT_TRUCKS);
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let button = |i, text| egui::Button::new(egui::RichText::new(look::with(i, text)).color(look::ON_ACCENT)).fill(look::ACCENT);
+                if have {
+                    race = ui
+                        .add_enabled(ready, button(icon::ICON_PLAY_CIRCLE, "Race a truck"))
+                        .on_hover_text("Turns the add-on on and starts the game with a truck picked for you: open Single Race or Practice and go. The other trucks are at the end of the bike list, and the truck games are in the race mode list.")
+                        .on_disabled_hover_text(if self.can_play() { "Wait for what's running to finish." } else { "Pick a way to play above first." })
+                        .clicked();
+                } else {
+                    get = ui
+                        .add_enabled(!busy, button(icon::ICON_DOWNLOAD, "Get free trucks (16 MB)"))
+                        .on_hover_text(ABOUT_TRUCKS_FREE)
+                        .on_disabled_hover_text("Wait for what's running to finish.")
+                        .clicked();
+                }
+                more = ui
+                    .button("More trucks and tracks")
+                    .on_hover_text("The Tracks page: the free trucks, the MTM2 trial's trucks, your own MTM2 folder and seven free tracks.")
+                    .clicked();
+                hide = ui.button("Hide").on_hover_text("Hides this. Monster trucks are still on the Tracks page.").clicked();
+            });
+            self.trucks_progress(ui);
+        });
+        if get {
+            self.note = None;
+            self.trucks_download = Some(trucks::install_free());
+        }
+        if race {
+            self.settings.more.monster_trucks = true;
+            let _ = self.settings.save();
+            self.saved = self.settings.clone();
+            let ctx = ui.ctx().clone();
+            self.play_with(&ctx, &["--in-truck"]);
+        }
+        if more {
+            self.page = Page::Tracks;
+        }
+        if hide {
+            let _ = std::fs::create_dir_all(settings::user_dir());
+            let _ = std::fs::write(settings::user_dir().join(TRUCKS_NO), "hidden\n");
+        }
+    }
+
+    /// How far the trucks' download is, with Cancel, while one runs.
+    fn trucks_progress(&self, ui: &mut egui::Ui) {
+        let Some(p) = &self.trucks_download else { return };
+        let total = p.total.load(Ordering::Relaxed).max(1);
+        let done = p.done.load(Ordering::Relaxed);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add(egui::ProgressBar::new(done as f32 / total as f32).show_percentage().desired_width(ui.available_width() - 90.0));
+            if ui.button("Cancel").clicked() {
+                p.cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        let stage = p.stage.lock().unwrap().clone();
+        ui.label(look::weak(if total > 1 << 20 { format!("{stage} {} of {} MB", done >> 20, total >> 20) } else { stage }));
+    }
+
+    /// Monster Truck Madness 2 trucks to drive: the switch, the trucks
+    /// found, and ways to get some.
+    fn trucks_card(&mut self, ui: &mut egui::Ui, busy: bool) {
+        use look::icon;
+        let (trial, free, own) = trucks::found(&self.settings.more.mtm2_folder);
+        let downloaded = trucks::count(&trucks::dir());
+        let (tracks, some_tracks) = trucks::tracks_found();
+        let total = downloaded + own.unwrap_or(0);
+        look::card(ui, icon::ICON_SPORTS_MOTORSPORTS, "Monster trucks", |ui| {
+            ui.checkbox(&mut self.settings.more.monster_trucks, "Monster trucks").on_hover_text(ABOUT_TRUCKS);
+            ui.add_enabled(self.settings.more.monster_trucks, egui::Checkbox::new(&mut self.settings.more.bike_rivals, "Race trucks against bikes"))
+                .on_hover_text(ABOUT_BIKE_RIVALS)
+                .on_disabled_hover_text("Turn Monster trucks on first.");
+            if total > 0 {
+                look::status(ui, true, &format!("{total} trucks ready. Pick one in the bike list."));
+            } else {
+                look::note(ui, "No trucks yet.", ABOUT_TRUCKS);
+            }
+            if tracks {
+                look::status(ui, true, "7 tracks ready. They're in the Nationals list.");
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if !free
+                    && ui
+                        .add_enabled(!busy, egui::Button::new(look::with(icon::ICON_DOWNLOAD, "Get free trucks (16 MB)")))
+                        .on_hover_text(ABOUT_TRUCKS_FREE)
+                        .on_disabled_hover_text("Wait for the download that's running to finish.")
+                        .clicked()
+                {
+                    self.note = None;
+                    self.trucks_download = Some(trucks::install_free());
+                }
+                if !trial
+                    && ui
+                        .add_enabled(!busy, egui::Button::new(look::with(icon::ICON_DOWNLOAD, "Get MTM2 trial trucks (18 MB)")))
+                        .on_hover_text(ABOUT_TRUCKS_TRIAL)
+                        .on_disabled_hover_text("Wait for the download that's running to finish.")
+                        .clicked()
+                {
+                    self.note = None;
+                    self.trucks_download = Some(trucks::install_trial());
+                }
+                if !tracks
+                    && ui
+                        .add_enabled(!busy, egui::Button::new(look::with(icon::ICON_DOWNLOAD, "Get free tracks (47 MB)")))
+                        .on_hover_text(ABOUT_FREE_TRACKS)
+                        .on_disabled_hover_text("Wait for the download that's running to finish.")
+                        .clicked()
+                {
+                    self.note = None;
+                    self.settings.more.monster_trucks = true;
+                    self.trucks_download = Some(trucks::install_tracks());
+                }
+                let path = &mut self.settings.more.mtm2_folder;
+                if ui
+                    .button(look::with(icon::ICON_DRIVE_FOLDER_UPLOAD, if path.is_empty() { "MTM2 folder…" } else { "Other MTM2 folder…" }))
+                    .on_hover_text("Your own Monster Truck Madness 2 folder (the one with POD.INI): its trucks and any fan trucks added to it. They're read where they are.")
+                    .clicked()
+                {
+                    if let Some(d) = rfd::FileDialog::new().set_title("Your Monster Truck Madness 2 folder").pick_folder() {
+                        *path = d.display().to_string();
+                        self.settings.more.monster_trucks = true;
+                    }
+                }
+                if !self.settings.more.mtm2_folder.is_empty() && ui.button("Forget folder").on_hover_text("Stops using your MTM2 folder. Its files are left where they are.").clicked() {
+                    self.settings.more.mtm2_folder.clear();
+                }
+                if (trial || free || some_tracks)
+                    && ui
+                        .add_enabled(!busy, egui::Button::new("Remove downloads"))
+                        .on_hover_text("Deletes the trucks and tracks downloaded here. Your own MTM2 folder isn't touched.")
+                        .clicked()
+                {
+                    let _ = std::fs::remove_dir_all(trucks::dir());
+                }
+            });
+            if let Some(dir) = own.and(Some(&self.settings.more.mtm2_folder)) {
+                ui.add(egui::Label::new(look::weak(format!("{dir}: {} trucks", own.unwrap_or(0)))).truncate()).on_hover_text(dir.clone());
+            }
+            ui.label(look::weak("Truck physics: OpenPhotex by Juan Pablo Utreras (Apache-2.0)."));
+            self.trucks_progress(ui);
         });
     }
 }

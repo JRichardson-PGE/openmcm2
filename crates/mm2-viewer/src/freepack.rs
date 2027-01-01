@@ -1062,6 +1062,18 @@ pub fn waypoint_variant(index: usize, seed: u32) -> &'static str {
 /// images its materials name.
 pub fn model(stem: &str) -> Option<(mm2_formats::slb::Model, Vec<(String, crate::hires::Image)>)> {
     let stem = stem.trim().to_ascii_lowercase();
+    // A monster truck (an extra), from the player's MTM2 archives.
+    if crate::mtm_trucks::is_truck(&stem) {
+        return crate::mtm_trucks::model(&stem);
+    }
+    // A monster truck game's ball, goals and signs.
+    if crate::party::is_model(&stem) {
+        return crate::party::model(&stem);
+    }
+    // What stands on an MTM2 track.
+    if crate::mtm_tracks::is_model(&stem) {
+        return crate::mtm_tracks::model(&stem);
+    }
     // The first game's own scenery (its start gate, Baja arches).
     if let Some((model, images)) = crate::mm1_rides::scenery_model(&stem) {
         return Some((model, images.into_iter().map(|(n, w, h, rgba)| (n, image(w, h, &rgba))).collect()));
@@ -1334,6 +1346,9 @@ fn split_blades(stem: &str, model: &mut mm2_formats::slb::Model) {
 /// its shape alone, as a solid object's collision).
 pub fn model_shape(stem: &str) -> Option<mm2_formats::slb::Model> {
     let stem = stem.trim().to_ascii_lowercase();
+    if crate::mtm_tracks::is_model(&stem) {
+        return crate::mtm_tracks::shape(&stem);
+    }
     if let Some((model, _, _)) = shape(&stem) {
         return Some(model);
     }
@@ -1370,7 +1385,7 @@ fn decode_jpeg(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Box<dyn std::error::
 
 /// A top-down RGBA8 image as a square power-of-two texture with its mip
 /// chain, in the game's bottom-up rows.
-fn image(w: u32, h: u32, rgba: &[u8]) -> crate::hires::Image {
+pub(crate) fn image(w: u32, h: u32, rgba: &[u8]) -> crate::hires::Image {
     let side = w.max(h).next_power_of_two().clamp(1, 2048) as usize;
     let mut top = vec![0u8; side * side * 4];
     for y in 0..side {

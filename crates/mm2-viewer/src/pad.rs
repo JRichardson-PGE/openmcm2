@@ -38,6 +38,9 @@ mod gilrs_pads;
 
 pub use crate::screens::keys::PadFamily;
 
+/// The START button (DirectInput's 7 on an Xbox pad).
+pub const START: i32 = 7;
+
 /// The D-pad's buttons, by DirectInput's number here.
 pub const DPAD_UP: i32 = 10;
 pub const DPAD_DOWN: i32 = 11;

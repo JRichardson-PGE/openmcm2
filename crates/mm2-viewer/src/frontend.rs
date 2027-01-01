@@ -6,6 +6,7 @@
 //! buttons do follows `Mcm2.exe` (main menu `0x44c1d0`, single player tabs
 //! `0x44e600`, event page `0x44e830`, `0x44ee90` and `0x44f2c0`).
 
+use crate::party::Game;
 use crate::audio::Audio;
 use crate::movie::Movie;
 use crate::roster::{Ride, Roster};
@@ -129,6 +130,12 @@ pub struct Setup {
     /// A Pro Circuit rider who took the advertising deal stands on the
     /// podium as the sponsor's mascot (`Winnerd.mcf`, 0x45eea9).
     pub mascot: bool,
+    /// Split screen from the Split Screen lobby: its players in order,
+    /// each the pad they ride with (by [`crate::pad::Pads::ids`]'s
+    /// number) or none for the keyboard. Player 1 is the player's racer,
+    /// the others the racers after it, riding `rides`. Empty: one
+    /// player (or the launcher's Split screen extra, as before).
+    pub local: Vec<Option<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,8 +342,10 @@ pub struct Frontend {
     tip_at: Option<([f32; 4], [f32; 4])>,
     /// Where the playtime line was drawn last.
     played_at: Option<[f32; 4]>,
+    /// Where the Discord link was drawn last (see [`crate::discord`]).
+    discord_at: Option<[f32; 4]>,
     /// What of ours the pointer rests on (1 the playtime line, 2 the tip
-    /// note), and since when, for their tips.
+    /// note, 3 the Discord link), and since when, for their tips.
     rest: (u8, f32),
 }
 
@@ -522,6 +531,7 @@ impl Frontend {
             note_at: None,
             tip_at: None,
             played_at: None,
+            discord_at: None,
             rest: (0, 0.0),
         };
         f.fill_main();
@@ -546,6 +556,12 @@ impl Frontend {
         // opens the online races: the server browser.
         d.set_tip("ButZone", "Online races: join races and free roam servers from everywhere, or host your own");
         d.set_tip("ButTCP", "Races on your home network or online, or join a friend by race code");
+        // The IPX button (long gone) opens split screen, as the fork
+        // draws it: up to four players at this computer.
+        d.set_face("ButIPX", Some(crate::ui::Face { fill: 0x4ac2a3, ink: 0x141618 }));
+        d.set_text("ButIPX", "SPLIT SCREEN");
+        d.set_font("ButIPX", 14.0);
+        d.set_tip("ButIPX", "Split screen: up to four players on this computer, each with their own controller and bike");
         if crate::demo::active() {
             for (name, tip) in crate::demo::event_tips() {
                 d.set_tip(name, tip);
@@ -553,7 +569,7 @@ impl Frontend {
         }
         for (name, on) in [
             ("ButTCP", true),
-            ("ButIPX", false),
+            ("ButIPX", true),
             ("ButZone", true),
             ("ButCable", false),
             ("ButModem", false),
@@ -765,6 +781,7 @@ impl Frontend {
             net: None,
             random_gates: None,
             mascot: false,
+            local: Vec::new(),
         })
     }
 
@@ -824,6 +841,29 @@ impl Frontend {
             now: self.now,
         };
         let go = s.key(&mut cx, code);
+        self.go(go)
+    }
+
+    /// Whether the screen up takes each pad's START on its own (the
+    /// Split Screen lobby).
+    #[cfg_attr(not(feature = "pads"), allow(dead_code))]
+    pub fn wants_joins(&self) -> bool {
+        matches!(&self.screen, Screen::Extra(s) if s.wants_joins())
+    }
+
+    /// A pad's START, for the Split Screen lobby.
+    #[cfg_attr(not(feature = "pads"), allow(dead_code))]
+    pub fn join(&mut self, audio: &Audio, pad: Option<usize>) -> Next {
+        let (Screen::Extra(s), Some(pad)) = (&mut self.screen, pad) else {
+            return Next::Stay;
+        };
+        let mut cx = Cx {
+            ui: &mut self.ui,
+            audio: Some(audio),
+            user: &mut self.user,
+            now: self.now,
+        };
+        let go = s.join(&mut cx, pad);
         self.go(go)
     }
 
@@ -908,6 +948,13 @@ impl Frontend {
                 return Next::Stay;
             }
         }
+        // The Discord link in the corner.
+        if let Some(r) = self.discord_at {
+            if x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] {
+                crate::update_note::open_page(crate::discord::LINK);
+                return Next::Stay;
+            }
+        }
         // An open drop-down list takes the click, wherever it lands.
         let mut events = Vec::new();
         let dialogs = self.dialogs();
@@ -928,6 +975,9 @@ impl Frontend {
         // The update note's link and its close box, over the main menu.
         if let Some((note, close)) = self.note_at.or(self.tip_at) {
             targets.extend([note, close].map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)));
+        }
+        if let Some(r) = self.discord_at {
+            targets.push((r[0] + r[2] / 2.0, r[1] + r[3] / 2.0));
         }
         targets
     }
@@ -1153,6 +1203,12 @@ impl Frontend {
                     }
                     "butzone" => {
                         if let Some(m) = screens::multi::Multi::open_online(&mut cx) {
+                            self.screen = Screen::Extra(Box::new(m));
+                        }
+                        return Next::Stay;
+                    }
+                    "butipx" => {
+                        if let Some(m) = screens::multi::Multi::open_local(&mut cx) {
                             self.screen = Screen::Extra(Box::new(m));
                         }
                         return Next::Stay;
@@ -1452,6 +1508,7 @@ impl Frontend {
             net: None,
             random_gates: None,
             mascot: false,
+            local: Vec::new(),
         }
     }
 
@@ -1727,6 +1784,24 @@ impl Frontend {
             self.paint = paint;
             self.paint_on = true;
         }
+        self.climb_in();
+    }
+
+    /// `--in-truck` (the launcher's and the play page's "Race a truck"):
+    /// the first time the page opens, the player is in the first monster
+    /// truck there is, unless one is picked already.
+    fn climb_in(&mut self) {
+        static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !crate::args().any(|a| a == "--in-truck") || DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if self.roster.bikes.get(self.bike).is_some_and(|b| b.truck.is_some()) {
+            return;
+        }
+        if let Some(i) = self.roster.bikes.iter().position(|b| b.truck.is_some()) {
+            self.bike = i;
+            self.bike_picked = true;
+        }
     }
 
     /// The Kit & Paint page's colours to start from: the picked kit's and
@@ -1969,6 +2044,16 @@ impl Frontend {
         }
     }
 
+    /// The race modes the page lists for `event`, by number: the game's,
+    /// then the monster truck games with their add-on and a truck there.
+    fn mode_list(&self, event: EventKind) -> Vec<(u32, String)> {
+        let mut modes: Vec<(u32, String)> = MODES.iter().filter(|m| m.0 != GHOST || event != EventKind::Stunt).map(|m| (m.0, self.ui.lang(m.1))).collect();
+        if crate::mtm_trucks::on() && !crate::tweaks::more().split_screen && !crate::mtm_trucks::trucks().is_empty() {
+            modes.extend(Game::ALL.map(|g| (g.mode(), g.name().to_string())));
+        }
+        modes
+    }
+
     /// Takes the page's choices.
     fn read_event_page(&mut self) {
         let Screen::Single { page, .. } = &self.screen else {
@@ -1977,12 +2062,8 @@ impl Frontend {
         if page.index("LapsListBox").is_none() {
             return;
         }
-        let modes: Vec<u32> = MODES
-            .iter()
-            .map(|m| m.0)
-            .filter(|&m| m != GHOST || self.event != EventKind::Stunt)
-            .collect();
-        self.mode = modes[page.selected("RaceModeDropDown").min(modes.len() - 1)];
+        let modes = self.mode_list(self.event);
+        self.mode = modes[page.selected("RaceModeDropDown").min(modes.len() - 1)].0;
         let item = |name: &str| {
             page.get(name)
                 .and_then(|c| c.item())
@@ -2070,12 +2151,10 @@ impl Frontend {
         let tracks = self.shown_tracks(event);
         let lang = |id| self.ui.lang(id);
         let events: Vec<String> = EventKind::LIST.iter().map(|e| lang(e.1)).collect();
-        let modes: Vec<(u32, String)> = MODES
-            .iter()
-            .filter(|m| m.0 != GHOST || event != EventKind::Stunt)
-            .map(|m| (m.0, lang(m.1)))
-            .collect();
-        let laps_label = lang(if event == EventKind::Stunt {
+        let modes = self.mode_list(event);
+        // Its length is in minutes.
+        let game = Game::from_mode(self.mode);
+        let laps_label = lang(if event == EventKind::Stunt || game.is_some() {
             2351
         } else {
             2345
@@ -2101,6 +2180,7 @@ impl Frontend {
         // The more riders extra: up to its count on the gate in a single
         // event or practice; a series keeps the game's 11, as its points do.
         let most = match crate::tweaks::more().riders {
+            _ if game.is_some() => game.map_or(10, |g| g.rivals().1),
             n if n > 11 && self.mode != 2 => n - 1,
             _ => 10,
         };
@@ -2109,7 +2189,7 @@ impl Frontend {
             (0..=most).map(|n| n.to_string()).collect(),
             self.opponents.min(most) as usize,
         );
-        let (from, to) = if event == EventKind::Stunt {
+        let (from, to) = if event == EventKind::Stunt || game.is_some() {
             (2, 30)
         } else {
             (event.fewest_laps(), 20)
@@ -2158,7 +2238,7 @@ impl Frontend {
         // The boxes each race mode uses.
         let mode = self.mode;
         page.show("OpponentsControlBox", mode != GHOST);
-        page.show("ChkRecordRace", mode != GHOST);
+        page.show("ChkRecordRace", mode != GHOST && game.is_none());
         page.show("GhostBox", mode == GHOST);
         page.show_group(1011, mode != GHOST);
         page.show("LapsControlBox", mode != 0 && mode != GHOST);
@@ -2166,7 +2246,7 @@ impl Frontend {
         // Random gates are for Baja races (0x44f2c0): 10 to 30 of them,
         // the count, the race number and its arrows greyed while the box
         // is not ticked.
-        page.show("WaypointBox", event == EventKind::Baja && mode != GHOST);
+        page.show("WaypointBox", event == EventKind::Baja && mode != GHOST && game.is_none());
         use crate::gates::RandomGates;
         page.set_items(
             "LstNumGates",
@@ -2288,9 +2368,10 @@ impl Frontend {
                 _ => None,
             },
             net: None,
-            random_gates: (self.event == EventKind::Baja && self.mode != GHOST && self.random_gates)
+            random_gates: (self.event == EventKind::Baja && self.mode < GHOST && self.random_gates)
                 .then_some(crate::gates::RandomGates { count: self.gate_count, seed: self.seed }),
             mascot: false,
+            local: Vec::new(),
         })
     }
 
@@ -2302,6 +2383,7 @@ impl Frontend {
         self.note_at = None;
         self.tip_at = None;
         self.played_at = None;
+        self.discord_at = None;
         if let Screen::Extra(s) = &mut self.screen {
             let mut cx = Cx {
                 ui: &mut self.ui,
@@ -2365,20 +2447,26 @@ impl Frontend {
                 };
                 // The playtime line in the corner, and the tip note in the
                 // update note's place when there's no update.
+                // Drawn again below if it still shows, so a click where it
+                // was never lands on a note that's gone.
+                self.tip_at = None;
                 if bare {
                     let (p, closed) = crate::played::now();
                     if self.note_at.is_none() && crate::played::note_due(p, closed) {
                         self.tip_at = draw_note(ui, gfx, d, crate::played::NOTE);
                     }
                     if let Some(line) = crate::played::line(p) {
-                        self.played_at = draw_played(ui, gfx, d, &line);
+                        self.played_at = draw_corner(ui, gfx, d, &line, false);
                     }
+                    self.discord_at = draw_corner(ui, gfx, d, crate::discord::LABEL, true);
                     let (px, py) = d.pointer();
                     let over = |r: [f32; 4]| px >= r[0] && px < r[0] + r[2] && py >= r[1] && py < r[1] + r[3];
                     let on = if self.played_at.is_some_and(over) {
                         1
                     } else if self.tip_at.is_some_and(|(n, c)| over(n) || over(c)) {
                         2
+                    } else if self.discord_at.is_some_and(over) {
+                        3
                     } else {
                         0
                     };
@@ -2388,7 +2476,11 @@ impl Frontend {
                         && self.user.profile.game.tooltips
                         && now - self.rest.1 >= crate::ui::TIP_DELAY
                     {
-                        let tip = if on == 1 { crate::played::line_tip(p) } else { crate::played::NOTE_TIP.into() };
+                        let tip = match on {
+                            1 => crate::played::line_tip(p),
+                            2 => crate::played::NOTE_TIP.into(),
+                            _ => crate::discord::TIP.into(),
+                        };
                         draw_tip(ui, gfx, (px, py), &tip);
                     }
                 } else {
@@ -2494,13 +2586,15 @@ fn draw_note(ui: &mut Ui, gfx: &mut Gfx, d: &Dlg, text: &str) -> Option<([f32; 4
     Some((note, close))
 }
 
-/// The playtime line, small and dim in the screen's bottom right corner,
-/// white under the pointer. Where it is.
-fn draw_played(ui: &mut Ui, gfx: &mut Gfx, d: &Dlg, text: &str) -> Option<[f32; 4]> {
+/// Small dim text in the screen's bottom right corner (the playtime line)
+/// or bottom left one (the Discord link), white under the pointer. Where
+/// it is.
+fn draw_corner(ui: &mut Ui, gfx: &mut Gfx, d: &Dlg, text: &str, left: bool) -> Option<[f32; 4]> {
     let t = ui.text(gfx, text, 10.0, false)?;
     let (tw, th) = gfx.sprites.size(t);
     let (tw, th) = (tw as f32, th as f32);
-    let r = [(640.0 - tw - 8.0).round(), (480.0 - th - 5.0).round(), tw, th];
+    let x = if left { 8.0 } else { (640.0 - tw - 8.0).round() };
+    let r = [x, (480.0 - th - 5.0).round(), tw, th];
     let (px, py) = d.pointer();
     let over = px >= r[0] && px < r[0] + r[2] && py >= r[1] && py < r[1] + r[3];
     let mut tint = color(0xfeb97a);
@@ -2579,7 +2673,8 @@ pub fn picker_tracks(list: Vec<TrackEntry>) -> Vec<TrackEntry> {
     if crate::tweaks::more().free_tracks {
         return list;
     }
-    let ours = |t: &TrackEntry| t.path.file_stem().and_then(|s| s.to_str()).and_then(mm2_course::free::find).is_some();
+    // (The Dakar stages, listed only with their own extra, stay.)
+    let ours = |t: &TrackEntry| !crate::dakar::is_stage(&t.path) && t.path.file_stem().and_then(|s| s.to_str()).and_then(mm2_course::free::find).is_some();
     let others: Vec<TrackEntry> = list.iter().filter(|t| !ours(t)).cloned().collect();
     if others.is_empty() {
         list
@@ -2607,10 +2702,21 @@ pub fn list_tracks(folder: &Path, event: EventKind) -> Vec<TrackEntry> {
     // (an extra); once built, still listed only as that.
     let rebuilt = crate::demo_tracks::listed(folder);
     files.retain(|p| !crate::fs::is_file(&p.with_extension("rebuilt")));
+    // The Dakar stages (an extra): last in the Baja's list, built the
+    // first time they are ridden.
+    files.retain(|p| !crate::dakar::is_stage(p));
+    let stages: Vec<TrackEntry> = if event == EventKind::Baja && crate::dakar::on() {
+        mm2_course::free::dakar::STAGES.iter().flat_map(|d| free_entries(&folder.join(format!("{}.ENV", d.file)), d, event)).collect()
+    } else {
+        Vec::new()
+    };
     // The first game's tracks (an extra): listed only as that, and not
     // at all with the extra off.
     let mm1 = crate::mm1_tracks::listed(folder);
     files.retain(|p| !crate::mm1_tracks::is_made(p));
+    // The free MTM2 tracks (the monster trucks extra), likewise.
+    let mtm = crate::mtm_tracks::listed(folder);
+    files.retain(|p| !crate::mtm_tracks::is_made(p));
     let mut extra: Vec<TrackEntry> = rebuilt
         .iter()
         .flat_map(|t| {
@@ -2624,7 +2730,7 @@ pub fn list_tracks(folder: &Path, event: EventKind) -> Vec<TrackEntry> {
         })
         .collect();
     extra.extend(free.iter().flat_map(|(path, def)| free_entries(path, def, event)));
-    extra.extend(mm1.into_iter().map(|(path, name)| {
+    extra.extend(mm1.into_iter().chain(mtm).map(|(path, name)| {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
         TrackEntry { path, course: 0, name, preview: format!("{stem}.tga") }
     }));
@@ -2679,6 +2785,7 @@ pub fn list_tracks(folder: &Path, event: EventKind) -> Vec<TrackEntry> {
     }
     // After the game's own.
     out.extend(extra);
+    out.extend(stages);
     out
 }
 

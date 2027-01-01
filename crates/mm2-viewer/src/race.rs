@@ -60,6 +60,10 @@ pub const START_LEAD: f32 = 5.2;
 /// Over this long off the course in a race, a bike is put back on it
 /// (0x492ac0, 6.0 at 0x555c2c).
 pub const OFF_COURSE_RESET: f32 = 6.0;
+/// The same for a computer truck a player may be looking at, seconds, and
+/// how near that is, ft.
+const TRUCK_OFF_COURSE_RESET: f32 = 20.0;
+const TRUCK_SEEN: f32 = 600.0;
 /// A computer rider off the course this long is put back by its own
 /// controller (bike +0x11b4 in 0x415170, single-player races), s.
 pub const AI_OFF_COURSE_RESET: f32 = 5.0;
@@ -786,6 +790,7 @@ impl Bike {
         // The game's bars (f_504) read positive to the left.
         match self {
             Bike::Player(b) => crate::riding::Inputs {
+                fall: 0.0,
                 steer: -b.rider.0,
                 lean: b.rider.1,
                 computer: false,
@@ -805,6 +810,7 @@ impl Bike {
                 // tyres are never probed, so 0x48f390's clearance test
                 // passes; it is held clear here.
                 None => crate::riding::Inputs {
+                    fall: 0.0,
                     steer: -b.drawn_bars().0,
                     lean: b.drawn_bars().1,
                     computer: true,
@@ -1124,6 +1130,7 @@ impl Feel {
             return;
         }
         let inputs = crate::riding::Inputs {
+            fall: 0.0,
             steer: -b.rider.0,
             lean: b.rider.1,
             computer: false,
@@ -1376,6 +1383,9 @@ pub struct Racer {
     passed: usize,
     pub laps: u32,
     pub finished: Option<f32>,
+    /// A computer rider's speed limit just now, ft/s (a Dakar stage's
+    /// speed zone).
+    speed_cap: Option<f32>,
     pub lap_times: Vec<f32>,
     /// How long each lap was spent off the course (the lap races' tracker
     /// only), and the time off it so far this lap: the lap leaderboards
@@ -1461,9 +1471,29 @@ pub struct Racer {
     pub stunt_units: f32,
     /// Crashed last step, so each crash counts once.
     was_crashed: bool,
+    /// What this rider drives in the bike's place (a monster truck), where
+    /// it is now.
+    pub carried: Option<Carried>,
+    /// The computer drives a truck here.
+    pub truck: bool,
+    /// Which riders have been clear of the truck since it was set down (or
+    /// since they got up again): only those are hit, so a truck set down
+    /// among the riders at the start doesn't throw them off.
+    truck_clear: Vec<bool>,
+    /// How long a computer's truck has been stuck, and has left to back
+    /// up, s, and how often it has backed up in the same place.
+    stuck: (f32, f32, u32),
+    /// On a Monster Truck Madness 2 track: where the rider was last getting
+    /// on, and how long it hasn't, s.
+    lost: (Vec3, f32),
     /// The riding pose, and the rider's and the bike's motions it mixes.
     pub pose: crate::riding::Pose,
     pub mixes: (Vec<crate::riding::Mix>, Vec<crate::riding::Mix>),
+    /// With the Enhanced `ease` on, the riding pose as drawn: the same
+    /// motions eased in and out of the turns, and their mixes (only the
+    /// picture; `mixes` stay what the riding feels).
+    pub eased: crate::riding::Eased,
+    pub shown: Option<(Vec<crate::riding::Mix>, Vec<crate::riding::Mix>)>,
     /// How far each drawn wheel has turned, front and rear, rad, and how
     /// fast it turns, rad/s (tyre +0x278 over the step).
     pub wheels: [(f32, f32); 2],
@@ -1524,6 +1554,7 @@ impl Racer {
             passed: 0,
             laps: 0,
             finished: None,
+            speed_cap: None,
             lap_times: Vec::new(),
             lap_off: Vec::new(),
             lap_off_now: 0.0,
@@ -1564,8 +1595,15 @@ impl Racer {
             medical: 0.0,
             stunt_units: 0.0,
             was_crashed: false,
+            carried: None,
+            truck: false,
+            truck_clear: Vec::new(),
+            stuck: (0.0, 0.0, 0),
+            lost: (Vec3::ZERO, 0.0),
             pose: Default::default(),
             mixes: Default::default(),
+            eased: Default::default(),
+            shown: None,
         }
     }
 
@@ -1948,7 +1986,12 @@ impl Racer {
         let steer = (aim.dot(right) * 2.5).clamp(-1.0, 1.0);
         // Slow for the bend ahead.
         let bend = forward.angle_between(far.normalize_or(forward));
-        let wanted = (110.0 * self.skill * (1.0 - bend / 1.6)).clamp(25.0, 110.0);
+        let mut wanted = (110.0 * self.skill * (1.0 - bend / 1.6)).clamp(25.0, 110.0);
+        // A Monster Truck Madness 2 track says how fast each place is
+        // taken; its roads run along drops.
+        if let Some(most) = course.speeds.get(self.target).copied().flatten().filter(|_| crate::mtm_tracks::on_one()) {
+            wanted = wanted.min(most);
+        }
         // Off the gas in the air, so the gyro leaves the bike level.
         let ground = !b.airborne();
         Controls {
@@ -1959,6 +2002,33 @@ impl Racer {
                 0.0
             },
             steer,
+            lean: 0.0,
+        }
+    }
+
+    /// Drives a truck at a place of its game's (crate::party).
+    fn head_for(&self, plan: crate::party::Plan, skill: f32) -> Controls {
+        let b = &self.bike;
+        let speed = b.speed();
+        let to = flat(plan.aim - b.position());
+        let far = to.length();
+        let forward = flat(b.forward()).normalize_or(Vec3::Z);
+        let right = Vec3::new(forward.z, 0.0, -forward.x);
+        let way = to.normalize_or(forward);
+        let angle = way.dot(right).atan2(way.dot(forward));
+        // Slow enough to come round to it.
+        let mut wanted = plan.speed * skill;
+        if angle.abs() > 0.5 {
+            wanted = wanted.min(if angle.abs() > 1.2 { 20.0 } else { 34.0 });
+        }
+        if plan.speed <= 0.0 || far < 2.0 {
+            wanted = 0.0;
+        }
+        let ground = !b.airborne();
+        Controls {
+            throttle: if ground && speed < wanted { 1.0 } else { 0.0 },
+            brake: if ground && speed > wanted + 10.0 || wanted == 0.0 && speed > 2.0 { 1.0 } else { 0.0 },
+            steer: (angle * 1.8).clamp(-1.0, 1.0),
             lean: 0.0,
         }
     }
@@ -2116,7 +2186,7 @@ impl Racer {
             vec![target]
         };
         let mut path = mm2_physics::ai::Path::new(points, lookahead);
-        path.limit = limit;
+        path.limit = self.speed_cap.map_or(limit, |cap| limit.min(cap));
         path.power = power;
         path.widen = widen;
         self.line = Some(path);
@@ -2257,6 +2327,17 @@ impl Racer {
         }
     }
 
+    /// The lap race's tracker picks up from where the rider stands. It
+    /// starts everyone from the start line and looks 100 ft on, so a truck
+    /// lined up further ahead was off the course until it was put back.
+    fn placed_at(&mut self, course: &Course, at: Vec3, way: Vec3) {
+        self.place = course.facing(at + way * 3.5, way).or(self.place);
+        self.status.progress = self.place;
+        self.status.placed = self.place;
+        self.status.on = self.place.is_some();
+        self.status.off = 0.0;
+    }
+
     /// Moves the course target past points the bike has reached, and counts
     /// laps over the finish line.
     fn track(&mut self, course: &Course, clock: f32, laps: u32, gates: bool) {
@@ -2316,6 +2397,38 @@ struct LapStatus {
     on: bool,
     off: f32,
 }
+
+/// What the player drives in the bike's place (a monster truck): the bike
+/// goes along with it, so the race's laps, gates and places are the
+/// truck's.
+#[derive(Debug, Clone, Copy)]
+pub struct Carried {
+    /// The ground under its middle.
+    pub at: Vec3,
+    pub velocity: Vec3,
+    /// Its right, up and forward.
+    pub axes: glam::Mat3,
+    pub airborne: bool,
+    /// Half its width and half its length, ft.
+    pub half: [f32; 2],
+}
+
+impl Carried {
+    /// Whether `p` is within the truck, and which side of its middle.
+    fn holds(&self, p: Vec3) -> Option<f32> {
+        let v = self.axes.transpose() * (p - self.at);
+        let inside = v.x.abs() < self.half[0] + 1.0 && v.z.abs() < self.half[1] + 2.5 && (-3.0..9.0).contains(&v.y);
+        inside.then_some(if v.x < 0.0 { -1.0 } else { 1.0 })
+    }
+}
+
+/// How fast, ft/s, a truck closes on a rider to knock them off.
+const TRUCK_KNOCK: f32 = 10.0;
+/// From one row of trucks at the start to the next, ft.
+const TRUCK_ROW: f32 = 28.0;
+/// How hard the computer drives its trucks at each level, 1 as it steers
+/// the player's bike by itself.
+const TRUCK_SKILL: [f32; 3] = [0.7, 0.82, 0.94];
 
 pub struct Race {
     pub racers: Vec<Racer>,
@@ -2382,6 +2495,9 @@ pub struct Race {
     chase: Chase,
     /// The player's bike.
     spec: Spec,
+    /// Split screen: the other players' own bikes, by racer (the rest
+    /// ride the first player's).
+    seat_specs: Vec<(usize, Spec)>,
     /// For the times given to computer riders the race finishes.
     seed: u32,
     /// The player's trick buttons (the game's buttons 6 and 7).
@@ -2428,6 +2544,10 @@ pub struct Race {
     /// Who the podium shows, best first, when not the race's standings:
     /// a series' last race shows the series' top three (`0x45f610`).
     pub podium_order: Option<Vec<usize>>,
+    /// The Dakar stage's rules, on one (an extra).
+    pub dakar: Option<crate::dakar::Stage>,
+    /// A monster truck game, in one (an extra).
+    pub party: Option<crate::party::Party>,
     /// Moto-Tag's rules, in a tag game.
     pub tag: Option<crate::tag::Tag>,
     /// The computer riders' smoothed air lean, one for all of them
@@ -2608,6 +2728,7 @@ impl Race {
             time: 0.0,
             lead: START_LEAD,
             spec,
+            seat_specs: Vec::new(),
             seed: 0x1234_5678,
             buttons: [false; 2],
             tricks: Vec::new(),
@@ -2628,6 +2749,8 @@ impl Race {
             flag_girl: Default::default(),
             podium: None,
             podium_order: None,
+            dakar: None,
+            party: None,
             tag: None,
             air_lean: 0.0,
             seats: Vec::new(),
@@ -2638,8 +2761,10 @@ impl Race {
 
     pub fn restart(&mut self, ground: &TrackGround) {
         let humans: Vec<usize> = self.humans();
+        let seat_specs = &self.seat_specs;
         for (i, r) in self.racers.iter_mut().enumerate() {
-            let me = humans.contains(&i).then_some(&self.spec);
+            let own = seat_specs.iter().find(|(at, _)| *at == i).map(|(_, s)| s);
+            let me = (humans.contains(&i) || r.truck).then_some(own.unwrap_or(&self.spec));
             let old = std::mem::replace(r, Racer::new(ground, r.object, r.start, r.skill, me));
             // The rider's own settings stay.
             if let (Bike::Player(was), Bike::Player(b)) = (&old.bike, &mut r.bike) {
@@ -2649,13 +2774,27 @@ impl Race {
                 b.drivetrain = was.drivetrain.fresh();
                 b.fixed_step = was.fixed_step;
             }
+            r.truck = old.truck;
+            r.lane = if old.truck { old.lane } else { r.lane };
             r.timing = Timing::new(!self.gates.is_empty());
             r.lap_gap = old.lap_gap.restarted();
             if let Some(c) = &self.course {
                 r.target = c.nearest(r.bike.position());
                 r.upright_target = None;
                 r.probe = Vec3::ZERO;
+                // The computer's trucks line up on the course itself.
+                if r.truck {
+                    r.placed_at(c, r.start.0, r.start.1);
+                }
             }
+        }
+        if let Some(d) = &mut self.dakar {
+            d.restart();
+        }
+        if let Some(p) = &mut self.party {
+            p.restart(ground);
+            let first = p.first_points();
+            self.racers.iter_mut().for_each(|r| r.stunt_points = first);
         }
         self.spread_lanes();
         self.lap_order.clear();
@@ -2683,12 +2822,17 @@ impl Race {
 
     /// Makes racer `i` another player's at this computer (split screen):
     /// on the player's bike, with a camera of its own.
-    pub fn add_seat(&mut self, ground: &TrackGround, i: usize) {
+    pub fn add_seat(&mut self, ground: &TrackGround, i: usize, spec: Option<Spec>) {
         if i >= self.racers.len() || self.is_human(i) {
             return;
         }
+        if let Some(s) = spec {
+            self.seat_specs.retain(|(at, _)| *at != i);
+            self.seat_specs.push((i, s));
+        }
+        let own = self.seat_specs.iter().find(|(at, _)| *at == i).map_or(&self.spec, |(_, s)| s);
         let r = &mut self.racers[i];
-        let old = std::mem::replace(r, Racer::new(ground, r.object, r.start, r.skill, Some(&self.spec)));
+        let old = std::mem::replace(r, Racer::new(ground, r.object, r.start, r.skill, Some(own)));
         r.timing = old.timing;
         r.lap_gap = old.lap_gap;
         if let Some(c) = &self.course {
@@ -2836,6 +2980,219 @@ impl Race {
         Some(format!("Marker {}", i + 1))
     }
 
+    /// Where the race has put rider `i`'s bike when it isn't where the
+    /// truck carrying it left it (the start, back on the course, a spawn
+    /// marker), and its way: the truck goes there.
+    pub fn truck_spot(&self, i: usize) -> Option<(Vec3, Vec3)> {
+        let r = &self.racers[i];
+        let (at, axes) = r.bike.stance()?;
+        match &r.carried {
+            Some(c) if at.distance(c.at) < 1.0 => None,
+            _ => Some((at, axes.z_axis)),
+        }
+    }
+
+    /// Rider `i`'s truck set down, or got into: the riders by it now
+    /// aren't hit.
+    pub fn truck_set_down(&mut self, i: usize, truck: Carried) {
+        let n = self.racers.len();
+        let r = &mut self.racers[i];
+        r.carried = Some(truck);
+        r.truck_clear = vec![false; n];
+    }
+
+    /// Whether another rider than `i` stands where its `truck` is.
+    pub fn in_the_way(&self, i: usize, truck: &Carried) -> bool {
+        (0..self.racers.len()).any(|j| j != i && !self.away(j) && Some(j) != self.ghost && truck.holds(self.racers[j].bike.position()).is_some())
+    }
+
+    /// Whether rider `i` is still held at the start.
+    pub fn waiting(&self, i: usize) -> bool {
+        !self.gate_down() || self.party.as_ref().is_some_and(|p| p.holds()) || self.dakar.as_ref().is_some_and(|d| d.held(i, self.clock()))
+    }
+
+    /// The trucks into the riders on bikes: knocked off at speed, else
+    /// pushed aside.
+    fn truck_contact(&mut self) {
+        let n = self.racers.len();
+        for t in 0..n {
+            let Some(truck) = self.racers[t].carried else { continue };
+            let mut clear = std::mem::take(&mut self.racers[t].truck_clear);
+            clear.resize(n, false);
+            for (i, clear) in clear.iter_mut().enumerate() {
+                if i == t || self.away(i) || Some(i) == self.ghost || self.racers[i].carried.is_some() {
+                    continue;
+                }
+                let bike = &mut self.racers[i].bike;
+                let Some(side) = truck.holds(bike.position()) else {
+                    *clear = !bike.protected();
+                    continue;
+                };
+                if !*clear || bike.crashed() {
+                    *clear = false;
+                    continue;
+                }
+                let closing = truck.velocity - bike.velocity();
+                let fast = closing.length() > TRUCK_KNOCK;
+                let aside = truck.axes.x_axis * side;
+                let push = if fast { closing * 0.7 + aside * 6.0 + Vec3::Y * 6.0 } else { aside * 3.0 };
+                bike.knock(if fast { Vec3::ZERO } else { aside * 0.1 }, push, fast);
+                *clear = !fast;
+            }
+            self.racers[t].truck_clear = clear;
+        }
+    }
+
+    /// Lines the computer's trucks (`rivals`, by rider) up ahead of the
+    /// player on the course, two or three abreast.
+    pub fn line_up_trucks(&mut self, ground: &TrackGround, rivals: &[usize]) {
+        let (from, way) = self.racers[self.player].start;
+        let begin = self.course.as_ref().and_then(|c| c.facing(from + way * 3.5, way));
+        let mut spots = Vec::new();
+        let mut row = 1;
+        while spots.len() < rivals.len() {
+            let on = row as f32 * TRUCK_ROW;
+            let (mid, way, wide) = match (&self.course, begin) {
+                (Some(c), Some(p)) => {
+                    let p = c.walk(p, on);
+                    (c.point(p), c.way(p), c.half_width(p))
+                }
+                _ => (from + way * on, way, 40.0),
+            };
+            let right = Vec3::new(way.z, 0.0, -way.x).normalize_or(Vec3::X);
+            let lanes: &[f32] = if wide >= 19.0 { &[-13.5, 0.0, 13.5] } else { &[-7.5, 7.5] };
+            let high = crate::mtm_tracks::course_height(mid.x, mid.z);
+            for x in lanes {
+                let at = mid + right * *x;
+                let y = match high {
+                    Some(_) => mm2_physics::Ground::stand(ground, at.x, at.z),
+                    None => crate::ride::ground(ground.terrain, at.x, at.z),
+                };
+                // Not down the canyon a Monster Truck Madness 2 lap leaps.
+                if high.is_none_or(|h| (y - h).abs() < 8.0) || row > 40 {
+                    spots.push((Vec3::new(at.x, y, at.z), way, *x));
+                }
+            }
+            row += 1;
+        }
+        for (k, (&i, (at, way, lane))) in rivals.iter().zip(spots).enumerate() {
+            let skill = TRUCK_SKILL[self.level.min(2)] + (k * 7 % 5) as f32 * 0.02;
+            let old = &self.racers[i];
+            let mut r = Racer::new(ground, old.object, (at, way), skill, Some(&self.spec));
+            (r.timing, r.lap_gap) = (old.timing.clone(), old.lap_gap.clone());
+            (r.truck, r.lane) = (true, lane * 0.6);
+            if let Some(c) = &self.course {
+                r.target = c.nearest(at);
+                r.placed_at(c, at, way);
+            }
+            self.racers[i] = r;
+        }
+        self.lap_order.clear();
+    }
+
+    /// How the computer drives rider `i`'s truck this frame: along the
+    /// course (or wherever it wanders with none), round the trucks ahead,
+    /// and backing out of what it is stuck on.
+    pub fn drive_rival(&mut self, i: usize, ground: &TrackGround, dt: f32) -> (Controls, crate::mtm_trucks::Hands) {
+        let plan = self.party.as_ref().and_then(|p| p.plan(i));
+        let off_course = self.party.as_ref().is_some_and(|p| p.off_course());
+        let begun = !self.waiting(i);
+        let r = &mut self.racers[i];
+        let mut c = match &self.course {
+            _ if off_course => plan.map_or(Controls::default(), |p| r.head_for(p, TRUCK_SKILL[self.level.min(2)])),
+            Some(course) => r.drive(course),
+            None => r.roam(ground.terrain.scale, &mut self.seed),
+        };
+        let speed = r.bike.speed();
+        if r.finished.is_some() {
+            c = Controls { brake: if speed > 3.0 { 1.0 } else { 0.0 }, steer: c.steer, ..Controls::default() };
+        } else if let Some(me) = self.racers[i].carried {
+            for (j, o) in self.racers.iter().enumerate() {
+                let Some(them) = o.carried.filter(|_| j != i) else { continue };
+                let v = me.axes.transpose() * (them.at - me.at);
+                let closing = (me.velocity - them.velocity).dot(me.axes.z_axis);
+                // (In a game off the course they mean to hit each other.)
+                if !off_course && (0.0..55.0).contains(&v.z) && v.x.abs() < 12.0 && closing > 0.0 {
+                    c.steer -= if v.x < 0.0 { -0.5 } else { 0.5 };
+                    if v.z < 24.0 && v.x.abs() < 8.0 && closing > 6.0 {
+                        c.throttle = 0.0;
+                    }
+                }
+            }
+            let r = &mut self.racers[i];
+            let (still, back, times) = &mut r.stuck;
+            if speed > 20.0 {
+                *times = 0;
+            }
+            if *back > 0.0 {
+                *back -= dt;
+                c = Controls { brake: 1.0, steer: -c.steer, ..Controls::default() };
+            } else if speed.abs() < 4.0 && plan.is_none_or(|p| p.speed > 5.0) && begun {
+                *still += dt;
+                if *still > 2.0 {
+                    (*still, *back) = (0.0, 1.5);
+                    *times += 1;
+                }
+            } else {
+                *still = 0.0;
+            }
+            // Nothing for it: back on the course.
+            if *times > 2 {
+                r.stuck = (0.0, 0.0, 0);
+                let free = self.party.as_ref().filter(|_| off_course).map(|p| p.free_spot(r.bike.position()));
+                let place = free.unwrap_or_else(|| self.course.as_ref().and_then(|c| r.place.map(|p| c.walk(p, 30.0)).or_else(|| c.nearest_place(r.bike.position())).map(|p| (c.point(p), c.way(p)))));
+                if let (Some((at, way)), Bike::Player(b)) = (place, &mut r.bike) {
+                    b.reset(ground, at, way);
+                }
+            }
+        }
+        let hands = crate::mtm_trucks::Hands { stick: Some(c.steer.clamp(-0.99, 0.99)), ..Default::default() };
+        (c, hands)
+    }
+
+    /// Puts riders back on a Monster Truck Madness 2 track's course: any
+    /// that fell off a bridge or a cliff road and are far under it, and
+    /// the computer's that no longer get anywhere.
+    fn bring_back(&mut self, ground: &TrackGround, step: f32) {
+        const FALLEN: f32 = 25.0;
+        const GOT_ON: f32 = 15.0;
+        let Some(course) = self.course.as_ref().filter(|_| crate::mtm_tracks::on_one()) else { return };
+        let humans = self.humans();
+        for (i, r) in self.racers.iter_mut().enumerate() {
+            let at = r.bike.position();
+            let fallen = crate::mtm_tracks::course_height(at.x, at.z).is_some_and(|h| at.y < h - FALLEN);
+            let on = !fallen && (humans.contains(&i) || flat(at - r.lost.0).length() > GOT_ON);
+            if on || Some(i) == self.ghost || r.finished.is_some() || r.bike.crashed() {
+                r.lost = (at, 0.0);
+                continue;
+            }
+            r.lost.1 += step;
+            let wait = if fallen { AI_OFF_COURSE_RESET } else { 2.0 * AI_OFF_COURSE_RESET };
+            if r.lost.1 < wait {
+                continue;
+            }
+            r.lost = (at, 0.0);
+            (r.off_course, r.status.off) = (0.0, 0.0);
+            let Some(p) = r.place.map(|p| if fallen { p } else { course.walk(p, 30.0) }).or_else(|| course.nearest_place(at)) else { continue };
+            // On past a canyon the course leaps over: down there is no way out.
+            let ahead = (0..60).map(|k| course.walk(p, k as f32 * 15.0));
+            let p = ahead.into_iter().find(|&p| {
+                let at = course.point(p);
+                crate::mtm_tracks::course_height(at.x, at.z).is_none_or(|h| mm2_physics::Ground::stand(ground, at.x, at.z) > h - 8.0)
+            });
+            let Some(p) = p else { continue };
+            let (at, way) = (course.point(p), course.way(p));
+            match &mut r.bike {
+                Bike::Player(b) => b.reset(ground, at, way),
+                Bike::Computer(c) => {
+                    c.rider = mm2_physics::computer::Rider::new(ground, at, way, c.rider.lane, c.rider.class);
+                    c.was = None;
+                }
+                Bike::Taped(_) => {}
+            }
+        }
+    }
+
     pub fn gate_down(&self) -> bool {
         self.time >= self.lead
     }
@@ -2860,6 +3217,10 @@ impl Race {
         }
         let mut left = dt;
         let frame_start = self.time;
+        // No tricks at a truck's wheel.
+        if self.racers[self.player].carried.is_some() {
+            (self.buttons, self.actions) = ([false; 2], [false; 2]);
+        }
         for r in &mut self.racers {
             r.spark = None;
         }
@@ -2884,9 +3245,17 @@ impl Race {
                 Some(mm2_physics::collision::Solid::new(body, axes, at))
             };
             let mut shells: Vec<Option<mm2_physics::collision::Solid>> =
-                (0..self.racers.len()).map(|i| if self.away(i) { None } else { shell(&self.racers[i]) }).collect();
+                (0..self.racers.len()).map(|i| if self.away(i) || self.racers[i].carried.is_some() { None } else { shell(&self.racers[i]) }).collect();
             let humans = self.humans();
+            let watching: Vec<Vec3> = humans.iter().map(|&h| self.racers[h].bike.position()).collect();
+            if let Some(d) = &self.dakar {
+                for (i, r) in self.racers.iter_mut().enumerate() {
+                    r.speed_cap = d.slowed(i).map(|kmh| kmh / 1.097_28 - 3.0);
+                }
+            }
             for (i, r) in self.racers.iter_mut().enumerate() {
+                // In a Dakar stage each rider has a start of their own.
+                let racing = racing && !self.dakar.as_ref().is_some_and(|d| d.held(i, clock));
                 // Another player at this computer (split screen), and
                 // which seat.
                 let seat = self.seats.iter().position(|s| s.player == i);
@@ -2905,7 +3274,7 @@ impl Race {
                 };
                 // The controller tries its trick before the model steps
                 // (0x414000 → 0x415170), on the frame's starting state.
-                let pick = if !humans.contains(&i) && first && racing && ai_dt > 0.0 {
+                let pick = if !humans.contains(&i) && !r.truck && first && racing && ai_dt > 0.0 {
                     r.ai_trick(ground, self.level, self.stunt_event, &mut self.seed, ai_dt)
                 } else {
                     None
@@ -2953,6 +3322,7 @@ impl Race {
                         },
                         _ => Controls::default(),
                     },
+                    _ if r.truck => Controls::default(),
                     (Some(course), true) => r.drive(course),
                     (None, true) => r.roam(ground.terrain.scale, &mut self.seed),
                     (_, false) => match seat {
@@ -2987,7 +3357,13 @@ impl Race {
                     }
                     None => (&mut self.input, &mut self.feel),
                 };
+                let carried = r.carried;
                 match (&mut r.bike, input) {
+                    (Bike::Player(b), _) if carried.is_some() => {
+                        if let (true, Some(t)) = (first, carried) {
+                            b.carry(t.at, t.velocity, t.axes, t.airborne);
+                        }
+                    }
                     (Bike::Player(b), Some(input)) if !computer && self.fixed_step => {
                         if first {
                             b.fixed_step = true;
@@ -3121,16 +3497,33 @@ impl Race {
                     if let Bike::Player(b) = &mut r.bike {
                         b.on_course = r.on_course || !halves;
                     }
+                    // A computer truck back on the course further along is
+                    // left to drive on: only the tracker had lost it.
+                    if r.truck && r.off_course > 0.5 {
+                        let way = r.bike.forward();
+                        let at = r.bike.position();
+                        if course.facing(at + way * 3.5, way).is_some_and(|p| course.way(p).dot(way) > 0.3) {
+                            r.placed_at(course, at, way);
+                            (r.on_course, r.off_course) = (true, 0.0);
+                        }
+                    }
+                    // It isn't whisked away in front of a player while it
+                    // finds its own way back, either.
+                    let near = |at: Vec3| watching.iter().any(|&w| flat(w - at).length() < TRUCK_SEEN);
+                    let wait = if r.truck && near(r.bike.position()) { TRUCK_OFF_COURSE_RESET } else { OFF_COURSE_RESET };
                     // Over 6 s off the course in a lap race (not practice),
                     // the player too is put back where they left it,
                     // crashed or not (0x492ac0 → 0x492cc0); the 3D numbers
                     // count down to it. Only the lap races' tracker
                     // (0x4eb170) counts the time off the course.
-                    if !self.practice && !free && self.gates.is_empty() && r.off_course > OFF_COURSE_RESET {
+                    if !self.practice && !free && self.gates.is_empty() && r.off_course > wait {
                         if let (Some(p), Bike::Player(b)) = (r.place, &mut r.bike) {
                             let (at, way) = (course.point(p), course.way(p));
                             b.reset(ground, at - way * 3.5, way);
-                            r.off_course = 0.0;
+                            // The clock starts again, or a place the
+                            // tracker doesn't take at once would put the
+                            // bike back every step.
+                            (r.off_course, r.status.off) = (0.0, 0.0);
                         }
                     }
                     // A gate race (Baja, Enduro) is open country: as in the
@@ -3169,17 +3562,28 @@ impl Race {
                     if let Bike::Player(b) = &mut r.bike {
                         b.reset_face = self.gates.get(r.timing.gate).map(|g| g.centre);
                     }
-                    r.pass_gates(&self.gates, clock, self.laps, computer);
+                    if self.dakar.as_ref().is_none_or(|d| d.open(i)) {
+                        r.pass_gates(&self.gates, clock, self.laps, computer);
+                    } else {
+                        r.last = r.bike.position();
+                    }
                 }
             }
             if racing {
                 self.contact();
+                self.truck_contact();
                 if self.gates.is_empty() {
                     self.lap_status(step);
+                    if self.party.as_ref().is_none_or(|p| !p.off_course()) {
+                        self.bring_back(ground, step);
+                    }
                 }
                 self.tag_step(ground, step);
+                self.party_step(ground, step);
                 if self.stunt_event || self.tag.is_some() {
                     self.end_session();
+                } else if self.dakar.is_some() {
+                    self.dakar_step(clock, step);
                 } else {
                     self.rank();
                 }
@@ -3253,6 +3657,7 @@ impl Race {
     /// Picks each rider's riding motions for a frame of `dt` seconds, and
     /// turns the wheels.
     fn pose_riders(&mut self, dt: f32) {
+        let ease = crate::graphics::enhanced().is_some_and(|e| e.ease);
         for r in &mut self.racers {
             for ((angle, rate), now) in r.wheels.iter_mut().zip(r.bike.wheel_rates()) {
                 // A wheel off the ground keeps turning as it was (0x519ab0
@@ -3260,10 +3665,21 @@ impl Race {
                 *rate = now.unwrap_or(*rate);
                 *angle = (*angle + *rate * dt).rem_euclid(std::f32::consts::TAU);
             }
-            let inputs = r.bike.rider_inputs();
+            let mut inputs = r.bike.rider_inputs();
+            inputs.fall = -r.bike.velocity().y;
             r.mixes = r.pose.update(&inputs, dt);
+            // Drawn eased (Enhanced `ease`): the body and bars swing into
+            // and out of a turn as a real rider's do, not in the keys'
+            // steps. Thrown off, it starts again from the game's pose.
+            r.shown = None;
+            if ease && r.bike.wreck().is_none() {
+                r.shown = Some(r.eased.update(&inputs, dt));
+            } else {
+                r.eased.reset(&r.pose);
+            }
             if let Some((_, phase)) = r.taunt {
                 r.mixes = crate::riding::taunting(phase);
+                r.shown = None;
             }
         }
     }
@@ -3344,7 +3760,7 @@ impl Race {
         for i in 0..self.racers.len() {
             for j in i + 1..self.racers.len() {
                 let Some(hull) = &hull else { break };
-                if self.away(i) || self.away(j) {
+                if self.away(i) || self.away(j) || self.racers[i].carried.is_some() || self.racers[j].carried.is_some() {
                     continue;
                 }
                 // Either just put back: they pass through (0x48dcd0).
@@ -3421,6 +3837,51 @@ impl Race {
             .collect()
     }
 
+    /// Starts monster truck game `game` for `minutes`, with everyone who
+    /// has a truck lined up where it is played. Its points are the stunt
+    /// points, so the clock, the standings and the results are the Stunt
+    /// Quarry's.
+    pub fn start_party(&mut self, game: crate::party::Game, minutes: f32, ground: &TrackGround, water: &[mm2_course::nature::Water]) {
+        let party = crate::party::Party::new(game, self.racers.len(), self.player, self.racers[self.player].start, ground, water, self.seed);
+        if let Some(starts) = party.starts() {
+            for (r, start) in self.racers.iter_mut().zip(starts) {
+                r.start = start;
+            }
+        }
+        eprintln!("{}: {}", game.name(), party.place());
+        self.stunt_event = true;
+        self.minutes = Some(minutes);
+        self.gates.clear();
+        self.dakar = None;
+        self.party = Some(party);
+        self.restart(ground);
+    }
+
+    /// The trucks, by rider.
+    pub fn trucks(&self) -> Vec<Option<Carried>> {
+        self.racers.iter().map(|r| r.carried).collect()
+    }
+
+    /// A monster truck game's step.
+    fn party_step(&mut self, ground: &TrackGround, step: f32) {
+        let Some(mut p) = self.party.take() else { return };
+        if self.racers[self.player].finished.is_none() {
+            let mut points: Vec<f32> = self.racers.iter().map(|r| r.stunt_points).collect();
+            p.step(&self.trucks(), &mut points, &self.names, ground, self.clock(), step);
+            for (r, p) in self.racers.iter_mut().zip(points) {
+                r.stunt_points = p;
+            }
+            for (i, at, way) in p.put.drain(..) {
+                if let Bike::Player(b) = &mut self.racers[i].bike {
+                    b.reset(ground, at, way);
+                }
+                // Even where it already stands, it is set down again.
+                self.racers[i].carried = None;
+            }
+        }
+        self.party = Some(p);
+    }
+
     /// Moto-Tag's step: who is IT, their time, the ball.
     fn tag_step(&mut self, ground: &TrackGround, step: f32) {
         let riders = self.tag_riders();
@@ -3438,6 +3899,65 @@ impl Race {
         for (r, p) in self.racers.iter_mut().zip(points) {
             r.stunt_points = p;
         }
+    }
+
+    /// A Dakar stage's step: each rider's waypoints and penalties, and
+    /// their whole time as they finish. Once the player is home the riders
+    /// still out are timed in from where they are.
+    fn dakar_step(&mut self, clock: f32, step: f32) {
+        let Some(d) = &mut self.dakar else { return };
+        let humans: Vec<usize> = std::iter::once(self.player).chain(self.seats.iter().map(|s| s.player)).collect();
+        let mut home = |r: &mut Racer, total: f32, laps: u32| {
+            r.finished = Some(total);
+            r.laps = laps;
+            r.lap_times = vec![total];
+            r.timing.finished = true;
+            r.timing.crossings = laps;
+            r.timing.race_time = total;
+            r.timing.lap_time = total;
+            r.timing.best_lap = total;
+        };
+        for (i, r) in self.racers.iter_mut().enumerate() {
+            if d.riders[i].total.is_some() || Some(i) == self.ghost {
+                continue;
+            }
+            d.step(i, r.bike.position(), r.bike.linear_speed(), step, i == self.player);
+            if r.finished.is_some() {
+                let total = d.finish(i, clock);
+                home(r, total, self.laps);
+            }
+        }
+        if humans.iter().all(|&h| d.riders[h].total.is_some()) {
+            for (i, r) in self.racers.iter_mut().enumerate() {
+                if d.riders[i].total.is_none() && Some(i) != self.ghost {
+                    let total = d.time_in(i, clock);
+                    home(r, total, self.laps);
+                }
+            }
+        }
+    }
+
+    /// Sends the riders of a Dakar stage off one after another: half of
+    /// the computer riders already on the way as the player starts, the
+    /// rest after.
+    pub fn send_off(&mut self, ground: &TrackGround) {
+        let humans = self.humans();
+        let Some(d) = &mut self.dakar else { return };
+        let others: Vec<usize> = (0..self.racers.len()).filter(|i| !humans.contains(i)).collect();
+        let ahead = others.len().div_ceil(2);
+        for (k, &i) in others.iter().enumerate() {
+            if k >= ahead {
+                d.leaves(i, (k - ahead) as i32 + 1);
+                continue;
+            }
+            let ([x, z], [dx, dz]) = d.ahead(k + 1);
+            d.leaves(i, -(k as i32 + 1));
+            let r = &mut self.racers[i];
+            let was = r.start.0;
+            let over = was.y - crate::ride::ground(ground.terrain, was.x, was.z);
+            r.start = (Vec3::new(x, crate::ride::ground(ground.terrain, x, z) + over, z), Vec3::new(dx, 0.0, dz));
+        }
+        self.restart(ground);
     }
 
     /// Keeps each rider's time behind the leader, and once the player
@@ -3578,7 +4098,7 @@ impl Race {
             return;
         };
         let clock = self.clock();
-        if clock >= minutes * 60.0 - 1.0 {
+        if clock >= minutes * 60.0 - 1.0 || self.party.as_ref().is_some_and(|p| p.over) {
             if let Some(t) = &mut self.tag {
                 if self.racers.iter().any(|r| r.finished.is_none()) {
                     t.end();
@@ -3629,6 +4149,12 @@ impl Race {
                     .stunt_points
                     .total_cmp(&self.racers[a].stunt_points)
             });
+            return order;
+        }
+        if let Some(d) = &self.dakar {
+            // By time from their own starts, penalties and all.
+            let clock = self.clock();
+            order.sort_by(|&a, &b| d.likely(a, clock).total_cmp(&d.likely(b, clock)));
             return order;
         }
         order.sort_by(|&a, &b| {
@@ -3869,6 +4395,38 @@ mod tests {
         };
         assert_eq!(backwards(false), 1, "a human rider passes it backwards");
         assert_eq!(backwards(true), 0, "a computer rider must go its way");
+    }
+
+    /// A truck lined up well ahead of the start line is on the course from
+    /// the first step, not off it till it is put back.
+    #[test]
+    fn a_truck_lined_up_ahead_is_on_the_course() {
+        let terrain = mm2_formats::trn::Terrain {
+            kind: 1,
+            size: 9,
+            heights: vec![0.0; 81],
+            normals: vec![[0, 127, 0]; 81],
+            surfaces: vec![0; 81],
+            scale: 30.0,
+            textures: Vec::new(),
+            tiles: Vec::new(),
+        };
+        let world = mm2_physics::collision::World::default();
+        let zones = Default::default();
+        let ground = TrackGround { terrain: &terrain, world: &world, zones: &zones, edge: true };
+        let course = Course::new(&def()).unwrap();
+        // On the loop's far side, coming back.
+        let (at, way) = (Vec3::new(100.0, 0.0, 40.0), -Vec3::Z);
+        let probe = at + way * 3.5;
+        let start = course.start.unwrap();
+        assert!(!course.place_near(probe, start).0, "the tracker looks 100 ft on from the start");
+        let mut r = Racer::new(&ground, 0, (at, way), 1.0, Some(&Spec::default()));
+        r.status.off = 5.0;
+        r.placed_at(&course, at, way);
+        let place = r.status.progress.unwrap();
+        assert!(r.status.on && r.status.off == 0.0);
+        assert!(flat(course.point(place) - at).length() < 5.0);
+        assert!(course.place_near(probe, place).0);
     }
 
     #[test]

@@ -131,6 +131,22 @@ impl SceneLights {
     }
 }
 
+/// Per-frame camera + projection metadata exported for NVIDIA Streamline DLSS-G.
+#[derive(Clone, Copy)]
+pub struct DlssgFrame {
+    pub proj: Mat4,
+    pub prev_view_proj: Mat4,
+    pub view: Mat4,
+    pub camera_pos: [f32; 3],
+    pub near: f32,
+    pub far: f32,
+    pub fov: f32,
+    pub aspect: f32,
+    pub jitter: [f32; 2],
+    pub reset: bool,
+    pub scene_size: (u32, u32),
+}
+
 pub struct TerrainRenderer {
     pipeline: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
@@ -143,6 +159,9 @@ pub struct TerrainRenderer {
     runs: Vec<std::ops::Range<u32>>,
     /// The blocks in view by distance, kept between frames for its room.
     nearest: Vec<(f32, std::ops::Range<u32>, bool)>,
+    /// Frames each ground block is still taken as seen without asking the
+    /// hills again ([`crate::cull::REUSE_SEEN`]).
+    seen_lately: Vec<u8>,
     /// The same runs for the enhanced drawing, each with whether its
     /// blocks reach under the smooth ground round the eye, where the
     /// game's mesh gives way to it (terrain.wgsl fs_enhanced); the rest
@@ -182,6 +201,9 @@ pub struct TerrainRenderer {
     /// The Shadows switch (F10).
     pub shadows_on: bool,
     shadow: Option<([usize; 2], Vec3, Vec3)>,
+    /// Half the side of the square the player's shadow is drawn in, ft:
+    /// the bike's [`SHADOW_RADIUS`], or a driven vehicle's own.
+    shadow_radius: f32,
     shadow_casters: Option<[usize; 2]>,
     /// The models that cast no sun shadow, and whether the objects know.
     shadowless: (Vec<usize>, bool),
@@ -210,6 +232,8 @@ pub struct TerrainRenderer {
     /// the last one's view unshifted, the camera's place and way.
     taa_frame: u32,
     taa_last: Option<(Mat4, Vec3, Vec3)>,
+    pub dlssg_wanted: bool,
+    dlssg_frame: Option<DlssgFrame>,
     /// What the scene is drawn in: the target's format, or HDR with the
     /// enhanced drawing; and the samples a pixel.
     scene_format: wgpu::TextureFormat,
@@ -716,6 +740,7 @@ impl TerrainRenderer {
             heightfield: crate::cull::Heightfield::new(&terrain.heights, n, terrain.scale),
             runs: Vec::new(),
             nearest: Vec::new(),
+            seen_lately: Vec::new(),
             open_runs: Vec::new(),
             globals,
             bind_group,
@@ -739,6 +764,7 @@ impl TerrainRenderer {
             shadows_on: true,
             shadow: None,
             shadow_casters: None,
+            shadow_radius: SHADOW_RADIUS,
             shadowless: (Vec::new(), true),
             desert: false,
             stadium: false,
@@ -749,6 +775,8 @@ impl TerrainRenderer {
             last_view_proj: None,
             taa_frame: 0,
             taa_last: None,
+            dlssg_wanted: false,
+            dlssg_frame: None,
             gpu_timer: crate::gpu_time::GpuTimer::new(device, queue),
             scene_format,
             samples,
@@ -933,6 +961,14 @@ impl TerrainRenderer {
     /// them and the way the light travels, game coordinates.
     pub fn set_shadow(&mut self, casters: [usize; 2], centre: Vec3, light: Vec3) {
         self.shadow = Some((casters, from_game(centre), from_game(light)));
+        self.shadow_radius = SHADOW_RADIUS;
+    }
+
+    /// The same, for something bigger than the bike: `radius` ft round
+    /// `centre` holds all of it, so its shadow isn't cut off square.
+    pub fn set_shadow_sized(&mut self, casters: [usize; 2], centre: Vec3, light: Vec3, radius: f32) {
+        self.set_shadow(casters, centre, light);
+        self.shadow_radius = radius.max(SHADOW_RADIUS);
     }
 
     /// Where animated object `index`'s frame `name` is at `time`, in game
@@ -957,6 +993,16 @@ impl TerrainRenderer {
         match &self.objects {
             Some(o) => o.frames_at(index, frames, time),
             None => vec![None; frames.len()],
+        }
+    }
+
+    /// As `object_frames`, posed with the mix `mix` (when given) in place
+    /// of the one drawn: a rider drawn eased, whose probes follow the
+    /// game's own pose.
+    pub fn object_frames_mixed(&self, index: usize, frames: &[usize], time: f32, mix: Option<&[(&str, f32, f32, u8)]>) -> Vec<Option<glam::Mat4>> {
+        match (&self.objects, mix) {
+            (Some(o), Some(mix)) => o.frames_mixed(index, frames, time, mix),
+            _ => self.object_frames(index, frames, time),
         }
     }
 
@@ -1056,6 +1102,14 @@ impl TerrainRenderer {
     }
 
     /// Mixes motions on animated object `index`, each at a phase and weight.
+    /// Squats animated object `index`, a riding rider, by `amount` (0 to
+    /// 1) as on a jump's landing (the Enhanced `ease`); only as drawn.
+    pub fn set_squat(&mut self, index: usize, amount: f32) {
+        if let Some(o) = &mut self.objects {
+            o.set_squat(index, amount);
+        }
+    }
+
     pub fn set_blend(&mut self, index: usize, mix: &[(&str, f32, f32, u8)]) {
         if let Some(o) = &mut self.objects {
             o.set_blend(index, mix);
@@ -1234,6 +1288,7 @@ impl TerrainRenderer {
         if let Some(e) = &mut self.enhanced {
             // FSR's targets made while it would be drawn.
             e.post.fsr_wanted = showing.is_some_and(|s| s.fsr || (s.sgsr && !s.taa)) && (scene != (width, height) || showing.is_some_and(|s| s.taa)) && scene.0 <= width;
+            e.post.dlssg_wanted = self.dlssg_wanted;
             e.post.smaa(device, queue, showing.is_some_and(|s| s.smaa), (width, height));
         }
         let (start, end) = self.fog_range;
@@ -1284,7 +1339,7 @@ impl TerrainRenderer {
             let to_sun = (-light).normalize_or(Vec3::Y);
             let up = if to_sun.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
             let view = Mat4::look_at_rh(centre + to_sun * SHADOW_REACH, centre, up);
-            let r = SHADOW_RADIUS;
+            let r = self.shadow_radius;
             Mat4::orthographic_rh(-r, r, -r, r, 0.0, SHADOW_REACH * 2.0) * view
         });
         // The enhanced drawing's hour and weather light the scene in
@@ -1346,9 +1401,10 @@ impl TerrainRenderer {
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         let seen = crate::cull::Frustum::new(plain * camera.view());
-        // The last frame's view for temporal anti-aliasing, and whether
-        // the camera cut (a jump or a sharp turn): then it starts over.
-        let taa_frame = taa.then(|| {
+        // The last frame's view for temporal anti-aliasing and/or DLSS-G motion vectors,
+        // and whether the camera cut (a jump or a sharp turn): then it starts over.
+        let motion_needed = taa || self.dlssg_wanted;
+        let motion_frame = motion_needed.then(|| {
             let now = plain * camera.view();
             let forward = camera.forward();
             let last = self.taa_last.filter(|l| l.1.distance(camera.position) < 25.0 && l.2.dot(forward) > 0.85);
@@ -1360,7 +1416,22 @@ impl TerrainRenderer {
                 fresh: last.is_none(),
             }
         });
-        self.taa_last = taa.then(|| (plain * camera.view(), camera.position, camera.forward()));
+        let taa_frame = taa.then_some(motion_frame).flatten();
+        let dlssg_motion = self.dlssg_wanted.then_some(motion_frame).flatten();
+        self.taa_last = motion_needed.then(|| (plain * camera.view(), camera.position, camera.forward()));
+        self.dlssg_frame = dlssg_motion.map(|m| DlssgFrame {
+            proj: plain,
+            prev_view_proj: m.before,
+            view: camera.view(),
+            camera_pos: camera.position.into(),
+            near,
+            far,
+            fov: camera.fovy(aspect),
+            aspect,
+            jitter: shift,
+            reset: m.fresh,
+            scene_size: scene,
+        });
         // Nearest first: the ground's shading is the dearest part of an
         // enhanced frame, and a block hidden behind a nearer hill then
         // fails the depth test before it is shaded. The ground never lies
@@ -1381,11 +1452,32 @@ impl TerrainRenderer {
         // What the ground's hills hide from this camera (crate::cull),
         // unless left out for testing (MM2_SKIP=occlusion).
         let occluder = (!crate::gpu_time::skip("occlusion")).then_some(&self.heightfield);
+        // A block found in sight is drawn for the next few frames without
+        // asking again (crate::cull::REUSE_SEEN): drawing one the hills
+        // have just hidden costs nothing to look at, while asking costs a
+        // march along a line of sight to it every frame.
+        self.seen_lately.resize(self.blocks.len(), 0);
+        let lately = &mut self.seen_lately;
         self.nearest.extend(
             self.blocks
                 .iter()
-                .filter(|b| seen.sees(b.0, b.1) && occluder.is_none_or(|o| !o.hides(eye, b.0, b.1)))
-                .map(|b| (eye.clamp(b.0, b.1).distance_squared(eye), b.2.clone(), under(b.0, b.1))),
+                .enumerate()
+                .filter(|(i, b)| {
+                    if !seen.sees(b.0, b.1) {
+                        return false;
+                    }
+                    let Some(o) = occluder else { return true };
+                    if lately[*i] > 0 {
+                        lately[*i] -= 1;
+                        return true;
+                    }
+                    let shown = !o.hides(eye, b.0, b.1);
+                    if shown {
+                        lately[*i] = crate::cull::REUSE_SEEN;
+                    }
+                    shown
+                })
+                .map(|(_, b)| (eye.clamp(b.0, b.1).distance_squared(eye), b.2.clone(), under(b.0, b.1))),
         );
         self.nearest.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.start.cmp(&b.1.start)));
         crate::cull::runs(self.nearest.iter().map(|(_, r, _)| r.clone()), &mut self.runs);
@@ -1948,8 +2040,8 @@ impl TerrainRenderer {
             }
         }
         mark!(self.gpu_timer, &mut encoder, "scene: rain, resolve");
-        // The moving models' motion on screen, for the anti-aliasing.
-        if let (Some(e), Some(objects), Some(t)) = (&self.enhanced, &self.objects, taa_frame) {
+        // The moving models' motion on screen, for the anti-aliasing and/or DLSS-G.
+        if let (Some(e), Some(objects), Some(t)) = (&self.enhanced, &self.objects, motion_frame) {
             if let Some((motion, depth)) = e.post.motion() {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("motion"),
@@ -2071,12 +2163,20 @@ impl TerrainRenderer {
                 heat_info: heat.1,
                 heat_way: heat.2,
             };
-            e.post.finish(queue, &mut encoder, target, proj, showing, sun, cinematic, (width, height), taa_frame, rain, screen_fx, self.gpu_timer.as_mut());
+            e.post.finish(queue, &mut encoder, target, proj, showing, sun, cinematic, (width, height), taa_frame, rain, screen_fx, self.gpu_timer.as_mut(), dlssg_motion);
         }
         if let Some(t) = &mut self.gpu_timer {
             t.end(&mut encoder);
         }
         encoder.finish()
+    }
+
+    /// Frame camera metadata and resolved depth / motion textures for Streamline DLSS-G.
+    pub fn dlssg_data(&self) -> Option<(DlssgFrame, &wgpu::Texture, &wgpu::Texture)> {
+        let frame = self.dlssg_frame?;
+        let e = self.enhanced.as_ref()?;
+        let (depth, mvec, _) = e.post.dlssg_targets()?;
+        Some((frame, depth, mvec))
     }
 }
 

@@ -30,7 +30,8 @@
 //   GET  /ghost?track=&event=&course=   that ghost's tape, in base64
 //   GET  /community   the site's community page, as JSON: new best laps
 //                this week, the latest ones, the most records, the closest
-//                boards, players and who is riding now
+//                boards, players and who is riding now; byCc has the lap
+//                lists again for each engine size
 //   GET  /refused   the last laps whose tapes didn't fit, and why
 //   POST /shared?voter=   a Course Builder track to share (its .course
 //                JSON); answers ok<TAB>id<TAB>key (the key changes or
@@ -386,7 +387,7 @@ async function addPlaytime(request, env) {
     if (!PLAY_KEY.test(key) || !(n > 0)) continue;
     adds.push([key, Math.min(n, key === "players" ? 1 : MOST_PLAY)]);
   }
-  if (adds.length) await allRaces(env).savePlaytime(adds);
+  if (adds.length) await allRaces(env).savePlaytime(adds, await sender(request, "riding"));
   return text(`ok ${adds.length}\n`);
 }
 
@@ -405,6 +406,8 @@ async function playtime(env) {
 // own SQLite table) so a heartbeat costs one row, not a KV write; a race
 // the host stops telling of drops off after GONE.
 const GONE = 90 * 1000;
+// How long a player counts as riding after their game last sent playtime.
+const RIDING_LATELY = 15 * 60 * 1000;
 const MOST_RACES = 300;
 const RACES_PER_ADDRESS = 4;
 
@@ -632,18 +635,33 @@ export class Races extends DurableObject {
       for (const r of list) n.set(r, (n.get(r) ?? 0) + 1);
       return [...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 10).map(([rider, n]) => ({ rider, n }));
     };
+    const closestOf = (boards) =>
+      boards
+        .filter(([, t]) => t.top.length >= 2)
+        .map(([k, t]) => ({ ...board(k), first: t.top[0][0], ms: t.top[0][1], second: t.top[1][0], gap: t.top[1][1] - t.top[0][1] }))
+        .sort((a, b) => a.gap - b.gap)
+        .slice(0, 8);
+    const busiestOf = (boards) =>
+      boards
+        .map(([k, t]) => ({ ...board(k), riders: t.riders, first: t.top[0]?.[0] ?? "", ms: t.top[0]?.[1] ?? 0 }))
+        .sort((a, b) => b.riders - a.riders)
+        .slice(0, 8);
+    const kingsOf = (boards) => count(boards.filter(([, t]) => t.top.length).map(([, t]) => t.top[0][0]));
+    const recentOf = (news) => news.slice(-15).reverse().map((n) => ({ at: n[0], ...board(n[1]), rider: n[2], ms: n[3], place: n[4] + 1, was: n[5] }));
     const boards = Object.entries(tops);
-    const closest = boards
-      .filter(([, t]) => t.top.length >= 2)
-      .map(([k, t]) => ({ ...board(k), first: t.top[0][0], ms: t.top[0][1], second: t.top[1][0], gap: t.top[1][1] - t.top[0][1] }))
-      .sort((a, b) => a.gap - b.gap)
-      .slice(0, 8);
-    const busiest = boards
-      .map(([k, t]) => ({ ...board(k), riders: t.riders, first: t.top[0]?.[0] ?? "", ms: t.top[0]?.[1] ?? 0 }))
-      .sort((a, b) => b.riders - a.riders)
-      .slice(0, 8);
+    const closest = closestOf(boards);
+    const busiest = busiestOf(boards);
+    // The same lists for each engine size (the site's engine filter).
+    const cls = (k) => k.split("|")[3];
+    const byCc = {};
+    for (const c of new Set([...boards.map(([k]) => cls(k)), ...news.map((n) => cls(n[1]))])) {
+      const mine = boards.filter(([k]) => cls(k) === c);
+      const heard = news.filter((n) => cls(n[1]) === c);
+      byCc[c] = { laps: heard.length, recent: recentOf(heard), kings: kingsOf(mine), closest: closestOf(mine), busiest: busiestOf(mine) };
+    }
     const playtime = (await this.store().get("playtime")) ?? {};
     const rooms = this.rooms();
+    const solo = (await this.lately()).length;
     this.sweep();
     const live = [...this.races.values()].filter((r) => r.open);
     const open = { n: live.length, p: live.reduce((a, r) => a + r.players, 0) };
@@ -652,18 +670,21 @@ export class Races extends DurableObject {
       players: playtime.players ?? 0,
       hours: Math.round((playtime.total ?? 0) / 3600),
       races: playtime.races ?? 0,
-      riding: { rooms: Object.values(rooms).reduce((a, b) => a + b, 0), races: open.n ?? 0, racers: open.p ?? 0 },
+      // solo: players whose game sent playtime in the last RIDING_LATELY
+      // (those in open races send it too, so the site takes the larger).
+      riding: { rooms: Object.values(rooms).reduce((a, b) => a + b, 0), races: open.n ?? 0, racers: open.p ?? 0, solo },
       week: {
         laps: news.length,
         riders: new Set(news.map((n) => n[2].toLowerCase())).size,
         records: news.filter((n) => n[4] === 0).length,
       },
-      recent: news.slice(-15).reverse().map((n) => ({ at: n[0], ...board(n[1]), rider: n[2], ms: n[3], place: n[4] + 1, was: n[5] })),
+      recent: recentOf(news),
       hot: count(news.filter((n) => n[4] === 0).map((n) => n[2])),
-      kings: count(boards.filter(([, t]) => t.top.length).map(([, t]) => t.top[0][0])),
+      kings: kingsOf(boards),
       closest,
       busiest,
       boards: boards.length,
+      byCc,
     };
   }
 
@@ -686,8 +707,24 @@ export class Races extends DurableObject {
     return tops;
   }
 
-  savePlaytime(adds) {
-    return this.locked(() => putPlaytime(this.store(), adds));
+  // The game sends its playtime as each race ends (and the launcher as
+  // it starts), so who sent some lately is who is riding on their own:
+  // the hashed senders of the last RIDING_LATELY, kept with the playtime
+  // (one row more a send) so they outlast the object going to sleep.
+  savePlaytime(adds, who) {
+    return this.locked(async () => {
+      await putPlaytime(this.store(), adds);
+      const now = Date.now();
+      const seen = (await this.lately()).filter(([w]) => w !== who);
+      seen.push([who, now]);
+      await this.ctx.storage.put("riding", seen);
+    });
+  }
+
+  // The senders of the last RIDING_LATELY, as [hash, when] pairs.
+  async lately() {
+    const since = Date.now() - RIDING_LATELY;
+    return ((await this.ctx.storage.get("riding")) ?? []).filter(([, at]) => at > since);
   }
 
   hit(who, kind, minute, day) {
