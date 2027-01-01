@@ -1508,9 +1508,8 @@ pub struct Racer {
     /// The rider looking round at another (action 9), and the phase
     /// through LookBack.
     pub taunt: Option<(crate::riding::Taunt, f32)>,
-    /// In the air last step, and the trick buttons held last step.
+    /// In the air last step.
     was_airborne: bool,
-    held: [bool; 2],
     /// Stunt points scored this race (base × multiplier), and the most
     /// for one jump (`LargestSingleStuntPoints`).
     pub stunt_points: f32,
@@ -1645,7 +1644,6 @@ impl Racer {
             ai_hold: 0.0,
             taunt: None,
             was_airborne: false,
-            held: [false; 2],
             stunt_points: 0.0,
             best_stunt: 0.0,
             unsent: Vec::new(),
@@ -1668,13 +1666,15 @@ impl Racer {
     }
 
     /// Tricks for the player's rider (KrustyBike 0x48fa00, 0x4967d0,
-    /// 0x496fa0; `docs/physics.md` section 18): a trick button with the
-    /// stick off centre starts one in the air, its motion runs its course,
+    /// 0x496fa0; `docs/physics.md` section 18): a trick button held with
+    /// the stick off centre starts one once both tyres are well clear of
+    /// the ground, pressed then or before; its motion runs its course,
     /// and a clean landing scores the jump. Returns the jump's base points
     /// and multiplier on a scoring landing.
     fn tricks(
         &mut self,
         controls: Controls,
+        stick: [f32; 2],
         buttons: [bool; 2],
         motions: &[Option<TrickMotion>],
         dt: f32,
@@ -1683,21 +1683,20 @@ impl Racer {
         let air = self.bike.airborne();
         let landed = self.was_airborne && !air;
         self.was_airborne = air;
-        let pressed = [buttons[0] && !self.held[0], buttons[1] && !self.held[1]];
-        self.held = buttons;
         if self.bike.crashed() {
             // A crash loses the jump.
             self.stunt = Stunt::default();
             self.taunt = None;
             return None;
         }
-        // The stick: the lean, or the gas and brake standing in for it.
-        let lean = if controls.lean != 0.0 {
-            controls.lean
-        } else {
-            controls.throttle - controls.brake
+        // The stick as it is pushed, before the steering's curve (`f_474`,
+        // not `f_504`); the keys' axes where there is none.
+        let axis = |stick: f32, keys: f32| if stick.is_nan() { keys } else { stick };
+        let dir = stunt::direction(axis(stick[0], controls.lean), -axis(stick[1], controls.steer));
+        let clear = match &self.bike {
+            Bike::Player(b) => b.pose_inputs().depth.iter().all(|&d| d < TAUNT_CLEAR),
+            _ => true,
         };
-        let dir = stunt::direction(lean, -controls.steer);
         if let Some((trick, hold)) = ai.filter(|_| air && !self.stunt.busy()) {
             // A computer rider's pick, with its hold time standing in for
             // a held button (0x415170).
@@ -1705,7 +1704,7 @@ impl Racer {
             self.stunt.held = hold;
             self.ai_hold = hold;
             self.trick_clock = 0.0;
-        } else if air && !self.stunt.busy() && self.taunt.is_none() && (pressed[0] || pressed[1]) {
+        } else if air && !self.stunt.busy() && clear && self.taunt.is_none() && (buttons[0] || buttons[1]) {
             if let Some(d) = dir {
                 let trick = stunt::trick_for(buttons[0], d);
                 if motions.get(trick).is_some_and(Option::is_some) {
@@ -1718,13 +1717,15 @@ impl Racer {
             self.trick_clock += dt;
             let motion = motions.get(t).and_then(Option::as_ref);
             let frame = motion.map_or(0, |m| (self.trick_clock * m.fps) as i32);
-            self.stunt.tick(dt, frame, buttons[0] || buttons[1], dir);
+            // The hold is timed by the bike's motion (+0x238).
+            let hold_frame = motion.map_or(0, |m| (self.trick_clock * m.bike_fps) as i32);
+            self.stunt.tick(dt, hold_frame, buttons[0] || buttons[1], dir);
             let hold = match t {
                 0..=15 => Some(stunt::HOLD_FRAME[t]),
                 16 => Some(stunt::BAR_KNEEL_ALT_HOLD_FRAME),
                 _ => None,
             };
-            let at_hold = hold.is_some_and(|f| f < frame && frame < f + 3);
+            let at_hold = hold.is_some_and(|f| f < hold_frame && hold_frame < f + 3);
             if self.stunt.holding || (self.ai_hold > 0.0 && at_hold) {
                 // A held trick stays at its hold frame (0x48fa00 keeps
                 // the motion's clock while the button is down).
@@ -2599,6 +2600,9 @@ pub struct Race {
     seed: u32,
     /// The player's trick buttons (the game's buttons 6 and 7).
     pub buttons: [bool; 2],
+    /// The player's stick for picking tricks, lean and steer, before the
+    /// steering's curve; NaN leaves an axis to the controls.
+    pub trick_stick: [f32; 2],
     /// The player's Kahuna Dumpster and Taunting keys (actions 8, 9).
     pub actions: [bool; 2],
     /// The tricks' rider and bike motions, by trick (Alts from 16).
@@ -2669,6 +2673,7 @@ pub struct Seat {
     pub input: Option<crate::input::StepInput>,
     pub feel: Option<Feel>,
     pub buttons: [bool; 2],
+    pub trick_stick: [f32; 2],
     pub actions: [bool; 2],
     pub popup: Option<(f32, f32, f32)>,
     /// The frame's controls, when there is no step input.
@@ -2683,6 +2688,7 @@ pub struct TrickMotion {
     pub rider: String,
     pub bike: String,
     pub fps: f32,
+    pub bike_fps: f32,
     pub frames: i32,
 }
 
@@ -2856,6 +2862,7 @@ impl Race {
             seat_specs: Vec::new(),
             seed: 0x1234_5678,
             buttons: [false; 2],
+            trick_stick: [f32::NAN; 2],
             tricks: Vec::new(),
             actions: [false; 2],
             popup: None,
@@ -2984,6 +2991,7 @@ impl Race {
             // Made for this rider's own models when first wanted.
             feel: None,
             buttons: [false; 2],
+            trick_stick: [f32::NAN; 2],
             actions: [false; 2],
             popup: None,
             controls: Controls::default(),
@@ -3007,6 +3015,7 @@ impl Race {
         std::mem::swap(&mut self.input, &mut seat.input);
         std::mem::swap(&mut self.feel, &mut seat.feel);
         std::mem::swap(&mut self.buttons, &mut seat.buttons);
+        std::mem::swap(&mut self.trick_stick, &mut seat.trick_stick);
         std::mem::swap(&mut self.actions, &mut seat.actions);
         std::mem::swap(&mut self.popup, &mut seat.popup);
     }
@@ -3540,19 +3549,19 @@ impl Race {
                     shells[i] = shell(r);
                 }
                 let scored = if humans.contains(&i) {
-                    let (actions, buttons, popup) = match seat {
+                    let (actions, buttons, stick, popup) = match seat {
                         Some(k) => {
                             let s = &mut self.seats[k];
-                            (s.actions, s.buttons, &mut s.popup)
+                            (s.actions, s.buttons, s.trick_stick, &mut s.popup)
                         }
-                        None => (self.actions, self.buttons, &mut self.popup),
+                        None => (self.actions, self.buttons, self.trick_stick, &mut self.popup),
                     };
                     if let Bike::Player(b) = &mut r.bike {
                         if actions[0] && !busy {
                             b.dump();
                         }
                     }
-                    let s = r.tricks(c, buttons, &self.tricks, step, None);
+                    let s = r.tricks(c, stick, buttons, &self.tricks, step, None);
                     if let Some((base, m)) = s {
                         *popup = Some((self.time, base, m));
                     }
@@ -3566,7 +3575,7 @@ impl Race {
                     s
                 } else if racing {
                     // The controller runs once a frame.
-                    r.tricks(c, [false; 2], &self.tricks, step, pick)
+                    r.tricks(c, [f32::NAN; 2], [false; 2], &self.tricks, step, pick)
                 } else {
                     None
                 };
@@ -4583,6 +4592,7 @@ mod tests {
                     rider: "BarKneel".into(),
                     bike: "bBarKneel".into(),
                     fps: 18.0,
+                    bike_fps: 18.0,
                     frames: 30,
                 })
             })
@@ -4599,22 +4609,24 @@ mod tests {
                 b.rider.airborne = air;
             }
         };
-        // Stick forward (the gas) and button 6: BarKneel's slot 4 is
-        // HeelClicker, here every trick has the same motion.
+        // Stick forward and button 6: HeelClicker, slot 4; here every trick
+        // has the same motion.
+        const NONE: [f32; 2] = [f32::NAN; 2];
         let gas = Controls {
             throttle: 1.0,
+            lean: 1.0,
             ..Default::default()
         };
         let dt = 1.0 / 60.0;
         fly(&mut r, true);
-        assert_eq!(r.tricks(gas, [true, false], &motions, dt, None), None);
+        assert_eq!(r.tricks(gas, NONE, [true, false], &motions, dt, None), None);
         assert_eq!(r.stunt.trick, Some(4));
         for _ in 0..120 {
-            r.tricks(gas, [false; 2], &motions, dt, None);
+            r.tricks(gas, NONE, [false; 2], &motions, dt, None);
         }
         assert_eq!((r.stunt.trick, r.stunt.tricks), (None, 1));
         fly(&mut r, false);
-        let (base, m) = r.tricks(gas, [false; 2], &motions, dt, None).unwrap();
+        let (base, m) = r.tricks(gas, NONE, [false; 2], &motions, dt, None).unwrap();
         // HeelClicker's 1.667 s at 2500 a second, to the hundred below.
         assert_eq!((base, m), (4100.0, 1.0));
         assert_eq!(r.stunt_points, 4100.0);
@@ -4629,22 +4641,51 @@ mod tests {
         r.heard_stunt(300.0);
         assert_eq!(r.stunt_points, 8500.0);
         fly(&mut r, true);
-        r.tricks(gas, [false; 2], &motions, dt, None);
-        r.tricks(gas, [true, false], &motions, dt, None);
+        r.tricks(gas, NONE, [false; 2], &motions, dt, None);
+        r.tricks(gas, NONE, [true, false], &motions, dt, None);
         for _ in 0..120 {
-            r.tricks(gas, [false; 2], &motions, dt, None);
+            r.tricks(gas, NONE, [false; 2], &motions, dt, None);
         }
         fly(&mut r, false);
-        assert_eq!(r.tricks(gas, [false; 2], &motions, dt, None), None);
+        assert_eq!(r.tricks(gas, NONE, [false; 2], &motions, dt, None), None);
         assert_eq!((r.stunt_points, r.unsent.len()), (8500.0, 0));
+
+        // The gas alone isn't the stick. The button may go down first: the
+        // trick starts when the stick moves, or at take-off.
+        r.stunt = Stunt::default();
+        fly(&mut r, true);
+        let throttle = Controls { throttle: 1.0, ..Default::default() };
+        r.tricks(throttle, NONE, [true, false], &motions, dt, None);
+        assert_eq!(r.stunt.trick, None);
+        r.tricks(gas, NONE, [true, false], &motions, dt, None);
+        assert_eq!(r.stunt.trick, Some(4));
+        r.stunt = Stunt::default();
+        fly(&mut r, false);
+        r.tricks(gas, NONE, [true, false], &motions, dt, None);
+        assert_eq!(r.stunt.trick, None);
+        fly(&mut r, true);
+        r.tricks(gas, NONE, [true, false], &motions, dt, None);
+        assert_eq!(r.stunt.trick, Some(4));
+        // Held, the trick stays at its pose and scores on.
+        for _ in 0..240 {
+            r.tricks(gas, NONE, [true, false], &motions, dt, None);
+        }
+        assert!(r.stunt.holding && r.stunt.held > 3.0);
+        // A pad's stick half way to a corner picks the corner's trick,
+        // whatever the steering curve makes of it.
+        r.stunt = Stunt::default();
+        let curved = Controls { lean: 0.7, steer: -0.343, ..Default::default() };
+        r.tricks(curved, [f32::NAN, -0.7], [true, false], &motions, dt, None);
+        assert_eq!(r.stunt.trick, Some(3));
+        r.stunt = Stunt::default();
 
         // Down mid-trick: thrown.
         fly(&mut r, true);
-        r.tricks(gas, [false; 2], &motions, dt, None);
-        r.tricks(gas, [true, false], &motions, dt, None);
+        r.tricks(gas, NONE, [false; 2], &motions, dt, None);
+        r.tricks(gas, NONE, [true, false], &motions, dt, None);
         assert!(r.stunt.busy());
         fly(&mut r, false);
-        assert_eq!(r.tricks(gas, [false; 2], &motions, dt, None), None);
+        assert_eq!(r.tricks(gas, NONE, [false; 2], &motions, dt, None), None);
         assert!(r.bike.crashed());
     }
 

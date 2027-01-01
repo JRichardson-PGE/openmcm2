@@ -861,6 +861,7 @@ fn prepare() -> Result<Option<App>, BoxError> {
                 k += 1;
                 let flying = r.racers[r.player].bike.airborne();
                 r.buttons = [tricks && flying && k % 30 < 15, false];
+                r.trick_stick = if tricks { [1.0, 0.0] } else { [f32::NAN; 2] };
                 r.actions = [kahuna && flying, taunt && flying];
                 // Stop for the picture halfway through a trick.
                 let me = &r.racers[r.player];
@@ -3828,6 +3829,7 @@ fn trick_motions(bike_res: &rs2::Archive, bike: &str) -> Vec<Option<race::TrickM
                 rider: r.name.clone(),
                 bike: b.map_or(String::new(), |b| b.name.clone()),
                 fps: r.fps,
+                bike_fps: b.map_or(r.fps, |b| b.fps),
                 frames: r.frame_count as i32,
             })
         })
@@ -5860,6 +5862,9 @@ struct App {
     lean_keys: input::KeyAxis,
     /// The game pad's part of the last frame's controls (see `controls`).
     stick: Controls,
+    /// The stick's steer before its curve, for picking tricks (NaN when
+    /// it leaves the steering to the keys).
+    stick_raw: f32,
     /// The keyboard's keys for the 14 actions, from the profile.
     key_map: input::KeyMap,
     /// The profile's joystick map (its current device, or the first
@@ -6276,6 +6281,7 @@ impl App {
             mouse_grab: false,
             lean_keys: input::KeyAxis::default(),
             stick: Controls::default(),
+            stick_raw: f32::NAN,
             key_map: input::KeyMap::factory(),
             pad_map: input::factory_pad(),
             binds: binds::Binds::default(),
@@ -8318,8 +8324,9 @@ impl App {
     }
 
     /// The other split screen players' input this frame: their controls,
-    /// trick buttons, actions held and stick, each from their own pad.
-    fn split_inputs(&mut self, dt: f32) -> Vec<(Controls, [bool; 2], [bool; profile::ACTIONS], Controls)> {
+    /// trick buttons, actions held, stick and the stick's uncurved steer,
+    /// each from their own pad.
+    fn split_inputs(&mut self, dt: f32) -> Vec<(Controls, [bool; 2], [bool; profile::ACTIONS], Controls, f32)> {
         let mut out = Vec::new();
         // The mouse is the first player's.
         let mouse = self.mouse.take();
@@ -8334,7 +8341,7 @@ impl App {
                 Controls { steer: f32::NAN, lean: f32::NAN, ..Controls::default() }
             };
             self.split_leave(k);
-            out.push((c, b, a, stick));
+            out.push((c, b, a, stick, if self.follow { self.stick_raw } else { f32::NAN }));
         }
         self.mouse = mouse;
         out
@@ -8524,6 +8531,7 @@ impl App {
         };
         // The stick's say on its own (NaN where it leaves the keys be),
         // kept for the bike's steps to read with the keys.
+        self.stick_raw = f32::NAN;
         self.stick = self.gamepad(Controls { steer: f32::NAN, lean: f32::NAN, ..Controls::default() });
         // The mouse's axes, where it steers or leans: off centre, they
         // have the say over the keys and a stick.
@@ -8531,6 +8539,7 @@ impl App {
             let (steer, lean) = m.steer_lean();
             if steer != 0.0 && !steer.is_nan() {
                 self.stick.steer = steer;
+                self.stick_raw = steer;
             }
             if lean != 0.0 && !lean.is_nan() {
                 self.stick.lean = lean;
@@ -8746,6 +8755,7 @@ impl App {
         if self.analog {
             if steer != 0.0 {
                 c.steer = input::stick_steer(steer, crate::tweaks::more().pad_curve);
+                self.stick_raw = steer;
             }
             if lean != 0.0 {
                 c.lean = lean;
@@ -8753,6 +8763,7 @@ impl App {
         }
         if tilt != 0.0 {
             c.steer = (c.steer + tilt).clamp(-1.0, 1.0);
+            self.stick_raw = (if self.stick_raw.is_nan() { 0.0 } else { self.stick_raw } + tilt).clamp(-1.0, 1.0);
         }
         c
     }
@@ -9287,6 +9298,8 @@ impl App {
         if split_on {
             self.split_leave(0);
         }
+        // The first player's, before the others' pads are read.
+        let stick_raw = self.stick_raw;
         let seat_inputs = if split_on { self.split_inputs(dt) } else { Vec::new() };
         let Some(track) = &self.track else { return };
         let Some(state) = &mut self.state else { return };
@@ -9415,6 +9428,7 @@ impl App {
         match &mut self.race {
             Some(r) => {
                 r.buttons = buttons;
+                r.trick_stick = [f32::NAN, if self.follow { stick_raw } else { f32::NAN }];
                 // The builder's Watch AI: the computer rides for the player.
                 if std::mem::take(&mut self.watch_lap) {
                     r.autopilot = true;
@@ -9444,10 +9458,11 @@ impl App {
                 };
                 // The other split screen players' input, for their seats.
                 let stepped = r.input.is_some();
-                for (k, &(c, b, a, stick)) in seat_inputs.iter().enumerate() {
+                for (k, &(c, b, a, stick, raw)) in seat_inputs.iter().enumerate() {
                     let Some(seat) = r.seats.get_mut(k) else { break };
                     seat.controls = c;
                     seat.buttons = b;
+                    seat.trick_stick = [f32::NAN, raw];
                     seat.actions = [a[input::KAHUNA], a[input::TAUNT]];
                     seat.cam_keys = ride::CamKeys {
                         thrill: a[input::THRILL_CAM],
