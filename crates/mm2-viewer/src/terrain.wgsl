@@ -85,6 +85,9 @@ fn vs_main(
     return out;
 }
 
+/// How many terrain samples one repeat of the detail texture covers.
+const DETAIL_SAMPLES: f32 = 12.0;
+
 /// How far into a tile, in tiles, it fades into its neighbour.
 const BAND: f32 = 0.08;
 
@@ -214,11 +217,14 @@ fn ground_soft(in: VertexOut, soft: f32) -> vec3<f32> {
         mixed_tiles = mix(row, other, blend.y);
     }
     let base = mixed_tiles * fine_ground(in.terrain_xz);
-    // The detail texture, once over each tile, blended over the texel in
-    // the game's own colour space (its second texture stage,
-    // BLENDTEXTUREALPHA).
-    // 0x50b990 maps it as the tile's own texture coordinates.
-    let d = textureSampleGrad(detail, detail_sampler, 0.03125 + 0.9375 * f, 0.9375 * ddx, 0.9375 * ddy);
+    // The detail texture, blended over the texel in the game's own colour
+    // space (its second texture stage, BLENDTEXTUREALPHA). It has texture
+    // coordinates of its own, a twelfth a terrain sample (the trial's
+    // 0x47e221 by 0x56c204), so it repeats over five times across a tile:
+    // the fine dots on the ground near the bike. The game starts it again
+    // at each tile's corner; here it runs on, which leaves no seam.
+    let k = globals.grid.z / DETAIL_SAMPLES;
+    let d = textureSampleGrad(detail, detail_sampler, in.terrain_xz / DETAIL_SAMPLES, k * ddx, k * ddy);
     let mixed = mix(pow(base, vec3<f32>(1.0 / 2.2)), d.rgb, d.a);
     return pow(mixed, vec3<f32>(2.2));
 }
