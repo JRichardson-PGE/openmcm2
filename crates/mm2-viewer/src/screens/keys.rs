@@ -65,16 +65,43 @@ fn pad_button(family: PadFamily, code: i32) -> Option<String> {
 /// The note over a race the pad paused, with the pad's own names for
 /// Start (DirectInput's 7), the back button (1) and the south one (0).
 #[cfg_attr(not(feature = "pads"), allow(dead_code))]
-pub fn pause_lines(family: Option<PadFamily>) -> Vec<String> {
-    let name = |code: i32| {
-        let full = pad_button(family.unwrap_or(PadFamily::Xbox), code).unwrap_or_default();
-        full.split_once(' ').map_or(full.clone(), |(_, n)| n.to_string())
-    };
-    vec![
+/// With `camera`, the camera can be set up from it.
+pub fn pause_lines(family: Option<PadFamily>, camera: bool) -> Vec<String> {
+    let name = |code: i32| short_button(family, code);
+    let mut lines = vec![
         "Paused".to_string(),
         format!("{} or {}: back to the race", name(7), name(1)),
         format!("{}: leave the race", name(0)),
-    ]
+    ];
+    if camera {
+        lines.push(format!("{}: set up the camera", name(3)));
+    }
+    lines
+}
+
+/// A pad button's name without the pad's make.
+fn short_button(family: Option<PadFamily>, code: i32) -> String {
+    let full = pad_button(family.unwrap_or(PadFamily::Xbox), code).unwrap_or_default();
+    full.split_once(' ').map_or(full.clone(), |(_, n)| n.to_string())
+}
+
+/// The camera set-up's lines: the camera as it is, and what moves it, on
+/// a pad or the keyboard.
+pub fn camera_lines(family: Option<PadFamily>, keyboard: bool, view: &str, place: Option<crate::fixed_cam::Place>) -> Vec<String> {
+    let name = |code: i32| short_button(family, code);
+    let head = match place {
+        Some(p) => format!("{view}: {:.0} ft back, {:.0} degrees up", p.distance, p.height),
+        None => view.to_string(),
+    };
+    let mut lines = vec![head];
+    if keyboard {
+        lines.push("Arrows: height and turn.  Page Up, Page Down: distance.  Home, End: look further, nearer".to_string());
+        lines.push("Tab: the next fixed camera.  Enter: keep it.  Escape: as it was".to_string());
+    } else {
+        lines.push("Right stick: height and turn.  Left stick: distance.  D-pad: look further, nearer".to_string());
+        lines.push(format!("{}, {}: the other fixed cameras.  {}: keep it.  {}: as it was", name(4), name(5), name(0), name(1)));
+    }
+    lines
 }
 
 /// A pad axis's own name: the sticks, and Z as the two triggers.
@@ -405,10 +432,10 @@ mod tests {
 
     #[test]
     fn the_pause_names_the_pads_own_buttons() {
-        let ps = pause_lines(Some(PadFamily::PlayStation));
+        let ps = pause_lines(Some(PadFamily::PlayStation), false);
         assert_eq!(ps[1], "Options or Circle: back to the race");
         assert_eq!(ps[2], "Cross: leave the race");
-        assert_eq!(pause_lines(None)[1], "Menu or B: back to the race");
+        assert_eq!(pause_lines(None, true)[1], "Menu or B: back to the race");
     }
 
     #[test]

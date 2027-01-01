@@ -2684,6 +2684,34 @@ impl Race {
         self.chase.toggle_helmet()
     }
 
+    /// Every player's view and own camera, the seats' after the first's
+    /// (between two [`Race::swap_seat`]s, not in order).
+    pub fn cameras(&self) -> Vec<crate::fixed_cam::Kept> {
+        std::iter::once(&self.chase)
+            .chain(self.seats.iter().map(|s| &s.chase))
+            .map(|c| crate::fixed_cam::Kept { view: c.pick(), mine: c.fixed.mine })
+            .collect()
+    }
+
+    /// Player `k`'s camera (0 the first).
+    pub fn camera_of(&mut self, k: usize) -> Option<&mut Chase> {
+        match k {
+            0 => Some(&mut self.chase),
+            _ => self.seats.get_mut(k - 1).map(|s| &mut s.chase),
+        }
+    }
+
+    /// Puts the players' views and own cameras back.
+    pub fn set_cameras(&mut self, kept: &[crate::fixed_cam::Kept]) {
+        for (k, kept) in kept.iter().enumerate() {
+            let Some(c) = self.camera_of(k) else { break };
+            c.fixed.mine = kept.mine;
+            if c.pick() != kept.view {
+                c.set_pick(kept.view);
+            }
+        }
+    }
+
     /// The camera is in the player's own eyes (Rider Cam or the Helmet
     /// Cam), so the player's sign is left out.
     pub fn first_person(&self) -> bool {
