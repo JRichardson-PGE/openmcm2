@@ -36,6 +36,7 @@ pub mod texture;
 pub mod tga;
 pub mod trn;
 pub mod trn_original;
+pub mod trx;
 pub mod vcr;
 pub mod wav;
 pub mod xbr;

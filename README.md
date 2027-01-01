@@ -200,8 +200,18 @@ saved settings.
 tracks on [MDX Racing](https://mdxracing.com) and, only for the ones you
 pick, downloads the zip from there and adds its track to the game
 (`tracks.ini` in the user folder records them, so Remove takes them out;
-a track never replaces a file it didn't add). Tracks only offered as
-`.rar` link to the site instead.
+a track never replaces a file it didn't add).
+
+**Virtual Dirt.** The same section browses
+[Virtual Dirt](https://virtualdirt.com) (formerly MCM Factory): tracks,
+bike graphics, rider skins, objects and tricks. Objects show up in the
+Course Builder's Objects tool, ready to place. A trick plays in place of
+one of the game's stunts, over the game's files rather than in them, so
+Remove brings the stock stunt back; your own `.trx` files can be added
+too. The site's trick files are gone, so the launcher lists the ones the
+Internet Archive saved, and it leaves out entries that are for MX vs. ATV
+Unleashed. Downloads can be `.zip` or `.rar`; only the files the game
+reads are taken out, and nothing in one is run.
 
 The game can also be started directly with its folder, from a terminal:
 
