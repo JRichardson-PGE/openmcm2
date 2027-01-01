@@ -483,7 +483,7 @@ fn settings_of(g: &GameInfo, players: usize, slots: [Slot; 8]) -> Settings {
         players: players.min(8) as u8,
         races: 2,
         series,
-        trees: true,
+        trees: !g.soft_trees,
         riders: g.collisions,
         fast_finish: false,
         bike_class: 4,
@@ -512,6 +512,7 @@ fn game_of(s: &Settings) -> GameInfo {
         tag_ball: s.tag_ball,
         tag_stunts: s.stunts,
         collisions: s.riders,
+        soft_trees: !s.trees,
     }
 }
 
@@ -1316,7 +1317,7 @@ mod tests {
 
     #[test]
     fn settings_go_both_ways() {
-        let g = GameInfo { event: 3, mode: 1, laps: 4, computers: 2, track: "SX01".into(), course: 0, level: 2, tag_ball: false, tag_stunts: false, collisions: true };
+        let g = GameInfo { event: 3, mode: 1, laps: 4, computers: 2, track: "SX01".into(), course: 0, level: 2, tag_ball: false, tag_stunts: false, collisions: true, soft_trees: true };
         let s = settings_of(&g, 2, [Slot::default(); 8]);
         assert_eq!((s.event, s.laps, s.opponents, s.players, s.series), (3, 4, 2, 2, 3));
         assert_eq!(game_of(&Settings::read(&s.write()).unwrap()), g);

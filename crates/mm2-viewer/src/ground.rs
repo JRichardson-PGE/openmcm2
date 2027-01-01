@@ -4,9 +4,9 @@
 use crate::ride;
 use glam::{Mat3, Vec3};
 use mm2_formats::col::{self, Body, Bounds, Node};
-use mm2_formats::scn::{self, Placement};
+use mm2_formats::scn;
 use mm2_formats::trn::Terrain;
-use mm2_formats::{rs2, slb};
+use mm2_formats::{rs2, slb, slt};
 use mm2_physics::collision::{Crossing, Hit, Solid, World};
 use mm2_physics::Ground;
 
@@ -159,23 +159,39 @@ pub fn stadium_walls(seg: &str, frame: &scn::StadiumFrame) -> Vec<Solid> {
     walls
 }
 
+/// A placed model as the game's files or the track's own have it, found as
+/// [`crate::objects`] finds the one it draws: the text `.slt` before the
+/// built `.slb`. Track makers pack theirs as `.slt` alone.
+fn placed_model(stem: &str, models: &[rs2::Archive]) -> Option<slb::Model> {
+    let find = |ending: &str| {
+        let name = format!("{stem}.{ending}");
+        models.iter().find_map(|m| m.get(&name))
+    };
+    match find("slt") {
+        Some(text) => slt::parse(text).ok(),
+        None => slb::parse(find("slb")?).ok(),
+    }
+}
+
 /// The solids of a scene's placed objects (0x4f1c60). Only a model of one
-/// frame is solid, and not the stadium (`skip`); its collision is the
-/// `.col` of the same name, or else its own faces (0x4336e0).
-pub fn solids(
-    placements: &[Placement],
-    colseg: &rs2::Archive,
-    models: &[rs2::Archive],
-    skip: Option<&str>,
-) -> World {
+/// frame is solid, and not the stadium, nor one the scene lets bikes
+/// through (`Collision=F`); its collision is the `.col` of the same name,
+/// or else its own faces (0x4336e0).
+pub fn solids(scene: &scn::Scene, colseg: &rs2::Archive, models: &[rs2::Archive]) -> World {
     let mut world = World::default();
     let mut cache: Vec<(String, Option<col::Collision>)> = Vec::new();
     let stem_of = |name: &str| {
+        // Track makers' scenes may name a model with the folder it was made
+        // in (`SLTFiles\ramp_TD_001.slt`); the packs hold bare names.
+        let name = crate::objects::bare(name);
         let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
         stem.trim().to_ascii_lowercase()
     };
-    let skip = skip.map(stem_of);
-    for p in placements {
+    let skip = scene.stadium.as_deref().map(stem_of);
+    for (at, p) in scene.models.iter().enumerate() {
+        if scene.passable.contains(&at) {
+            continue;
+        }
         let stem = stem_of(&p.model);
         // The Free Pack's start gate is one still model, but it drops as
         // the original's animated `StartGate` does, and that one is never
@@ -186,15 +202,11 @@ pub fn solids(
         let i = match cache.iter().position(|(n, _)| *n == stem) {
             Some(i) => i,
             None => {
-                let original = models
-                    .iter()
-                    .find_map(|m| m.get(&format!("{stem}.slb")))
-                    .and_then(|data| slb::parse(data).ok());
                 // Without the game's models (the Free Pack alone), the
                 // pack's stand-in is solid in their place, by its faces.
-                let model = match original {
-                    Some(m) => Some(m),
-                    None => crate::freepack::model_shape(&stem),
+                let (model, facing) = match placed_model(&stem, models) {
+                    Some(m) => (Some(m), Facing::Winding),
+                    None => (crate::freepack::model_shape(&stem), Facing::Normals),
                 };
                 let parsed = model.filter(|m| m.frames.len() <= 1).and_then(|model| {
                     let name = format!("{stem}.col");
@@ -203,7 +215,7 @@ pub fn solids(
                         .iter()
                         .find(|e| e.name.to_ascii_lowercase() == name)
                         .and_then(|e| col::parse(colseg.data(e)).ok())
-                        .or_else(|| mesh_collision(&model))
+                        .or_else(|| mesh_collision(&model, facing))
                 });
                 cache.push((stem, parsed));
                 cache.len() - 1
@@ -228,9 +240,20 @@ pub fn solids(
     world
 }
 
+/// Which side of a model's faces is the solid one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Facing {
+    /// The side it's wound to, which is the side drawn: what the game goes
+    /// by (the demo's 0x42c8c0 takes the corners' cross product alone).
+    Winding,
+    /// The side its vertices' normals point to, for the port's own models,
+    /// wound either way.
+    Normals,
+}
+
 /// A model's own faces as its collision (0x4336e0, 0x42d7e0): the first
-/// level of detail, each face facing the way its vertices' normals do.
-pub fn mesh_collision(model: &slb::Model) -> Option<col::Collision> {
+/// level of detail.
+pub fn mesh_collision(model: &slb::Model, facing: Facing) -> Option<col::Collision> {
     let lod = model.lods.first()?;
     let mut vertices: Vec<Vec3> = Vec::new();
     let mut faces = Vec::new();
@@ -257,7 +280,7 @@ pub fn mesh_collision(model: &slb::Model) -> Option<col::Collision> {
         if n == Vec3::ZERO {
             continue;
         }
-        let n = if n.dot(normal) < 0.0 { -n } else { n };
+        let n = if facing == Facing::Normals && n.dot(normal) < 0.0 { -n } else { n };
         leaves.push(col::Triangle {
             normal: n.into(),
             d: -n.dot(pa),
@@ -460,9 +483,38 @@ mod tests {
         }
     }
 
+    /// A track maker's object: text only, in the track's own file, named in
+    /// the scene with the folder it was made in.
+    #[test]
+    fn a_tracks_own_text_model_is_solid_unless_the_scene_says_not() {
+        let vertex = |x: f32, z: f32| format!("{x},0,{z},0,1,0,0,0,0,0,0,0,1,1,1\n");
+        let slt = format!(
+            "[Object Hierarchy]\nramp,NULL,1,0,0,0,1,0,0,0,1,0,0,0\n[LOD 0 - Surface 0 - Vertices]\n{}{}{}{}[LOD 0 - Surface 0 - Faces]\n0,1,2\n0,2,3\n",
+            vertex(-5.0, -5.0),
+            vertex(-5.0, 5.0),
+            vertex(5.0, 5.0),
+            vertex(5.0, -5.0),
+        );
+        let scene = |extra: &str| {
+            let text = format!(
+                "[SceneInfo]\n[Environment]\n[StaticModels]\nNumberOfStaticModels=1\n[Model1]\nSLT=SLTFiles\\Ramp_01.slt\nPosition=100,20,100\n{extra}"
+            );
+            scn::Scene::parse(text.as_bytes()).unwrap()
+        };
+        let track = rs2::build(&[("Ramp_01.slt", slt.as_bytes())]);
+        let models = [rs2::Archive::parse(&track).unwrap()];
+        let none = rs2::build(&[]);
+        let colseg = rs2::Archive::parse(&none).unwrap();
+        let (above, below) = (Vec3::new(101.0, 25.0, 101.0), Vec3::new(101.0, 15.0, 101.0));
+        let hit = |extra: &str| solids(&scene(extra), &colseg, &models).crossing(above, below).map(|c| c.point.y);
+        assert_eq!(hit(""), Some(20.0));
+        assert_eq!(hit("Collision=T"), Some(20.0));
+        assert_eq!(hit("Collision=F"), None);
+    }
+
     #[test]
     fn a_model_without_a_col_is_solid_by_its_faces() {
-        let collision = mesh_collision(&bale()).unwrap();
+        let collision = mesh_collision(&bale(), Facing::Normals).unwrap();
         let solid = Solid::new(
             &collision.parts[0].body,
             Mat3::IDENTITY,

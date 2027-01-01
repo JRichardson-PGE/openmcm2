@@ -3686,7 +3686,7 @@ fn upload_as(device: &wgpu::Device, queue: &wgpu::Queue, tex: &Image, srgb: bool
 }
 
 /// A file name without the folders before it.
-fn bare(name: &str) -> &str {
+pub fn bare(name: &str) -> &str {
     name.rsplit(['\\', '/']).next().unwrap_or(name)
 }
 
