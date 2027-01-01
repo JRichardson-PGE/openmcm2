@@ -1075,11 +1075,9 @@ impl Pro {
                     .get("EditPlateNumber")
                     .and_then(|c| c.text.clone())
                     .unwrap_or_default();
-                let mut plate: u32 = text.trim().parse().unwrap_or(0);
-                if plate < 100 {
-                    plate += 100;
-                }
-                let plate = plate.clamp(101, 999);
+                // One to three figures, as typed (21 is 21, not 121).
+                let plate: u32 = text.trim().parse().unwrap_or(0);
+                let plate = plate.clamp(1, 999);
                 page.set_text("EditPlateNumber", plate.to_string());
                 cx.user.profile.plate = plate;
                 cx.user.save();

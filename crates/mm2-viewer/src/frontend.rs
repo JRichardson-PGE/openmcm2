@@ -1561,11 +1561,8 @@ impl Frontend {
                 ride.bike.texture = crate::freepack::mix_name(&set, c(2), c(3), None);
             }
         }
-        let mut plate: u32 = self.plate.parse().unwrap_or(0);
-        if plate < 100 {
-            plate += 100;
-        }
-        ride.plate = plate.clamp(101, 999);
+        let plate: u32 = self.plate.parse().unwrap_or(0);
+        ride.plate = plate.clamp(1, 999);
         Some(ride)
     }
 
@@ -1757,15 +1754,13 @@ impl Frontend {
         }
     }
 
-    /// Leaving the plate box (`0x44fe50`, message 10): numbers run from 101
-    /// to 999, and one under 100 gains 100.
+    /// Leaving the plate box (`0x44fe50`, message 10): the game ran numbers
+    /// from 101 to 999, adding 100 to one under 100; here 1 to 999, as
+    /// typed.
     fn commit_plate(&mut self) {
         self.typing = false;
-        let mut n: u32 = self.plate.parse().unwrap_or(0);
-        if n < 100 {
-            n += 100;
-        }
-        self.plate = n.clamp(101, 999).to_string();
+        let n: u32 = self.plate.parse().unwrap_or(0);
+        self.plate = n.clamp(1, 999).to_string();
         self.keep_ride();
     }
 
