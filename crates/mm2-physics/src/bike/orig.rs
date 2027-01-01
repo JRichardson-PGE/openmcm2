@@ -2270,7 +2270,8 @@ impl Bike {
     fn air_control(&mut self, c: Controls, f: &mut Frame, saved: &Angles, h: f32, mut linear: f32) {
         self.air_time += h;
         let dt = h * (AIR_PITCH * self.tune.flip);
-        let lean_force = self.sliders.pitch * self.rider.1 * dt;
+        let boost = self.flip_boost(self.rider.1, saved.forward, saved.up);
+        let lean_force = self.sliders.pitch * self.rider.1 * dt * boost;
         let mut force = if self.stunting {
             Vec3::new(lean_force * 0.5, 0.0, 0.0)
         } else {
@@ -2309,7 +2310,7 @@ impl Bike {
         self.o.wobble_time = elapsed;
         let stage = self.o.wobble_stage;
         if stage > 0 && stage <= 2 {
-            let roll = saved.roll;
+            let roll = self.air_roll(saved.roll);
             let sg = sign(roll);
             let mut rate = (roll / h).abs();
             let cube = elapsed * elapsed * elapsed * 0.357_792_47;
@@ -2374,10 +2375,12 @@ impl Bike {
         {
             return Some(Crash::Endo);
         }
-        if saved.forward.y.abs() > SIDE_LIE {
-            return Some(Crash::Flipped);
-        }
-        if saved.roll.abs() > CRASH_ROLL {
+        let over = if self.flips {
+            self.flip_lands_over(saved.up, front.in_contact || rear.in_contact)
+        } else {
+            saved.forward.y.abs() > SIDE_LIE || saved.roll.abs() > CRASH_ROLL
+        };
+        if over {
             return Some(Crash::Flipped);
         }
         if rear.tangent_sin > CRASH_LOWSIDE && self.o.lean_cos < CRASH_LOWSIDE {

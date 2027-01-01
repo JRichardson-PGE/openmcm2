@@ -6722,7 +6722,7 @@ impl App {
                     && track.dakar.is_none()
                     && setup.net.is_none_or(|n| !n.tag_ball && !n.tag_stunts);
                 let t = tweaks::get();
-                let fair = t.air_steer == 0 && t.air_brake == 0 && !t.quick_get_up && !t.forgiving_landings && !physics_modified;
+                let fair = t.air_steer == 0 && t.air_brake == 0 && !t.quick_get_up && !t.forgiving_landings && !t.enable_flips && !physics_modified;
                 let lap_event = matches!(setup.event, frontend::EventKind::Baja | frontend::EventKind::Nationals | frontend::EventKind::Supercross | frontend::EventKind::Enduro);
                 playclock::race_began((self.tape.is_none() && self.trailer.is_none()).then(|| {
                     let cc = setup.ride.as_ref().map_or(250, |r| r.bike.cc);

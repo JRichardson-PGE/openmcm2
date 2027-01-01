@@ -14,7 +14,7 @@ pub const KIND: &str = "SETS";
 /// the end, so older codes keep reading. The rest (the game's folder,
 /// window and screen, VSync, frame cap, the original look's 3D size, OpenGL, updates, the internet
 /// choices, the packs and intro video) stay the player's own.
-const KEYS: [&str; 93] = [
+const KEYS: [&str; 94] = [
     "enhanced", "auto_quality", "quality", "antialiasing", "resolution", "time", "weather", "detail",
     "centred_display", "show_fps", "difficulty", "vibration", "vibration_strength", "sharp_display",
     "air_steer", "air_brake", "quick_get_up", "lap_gap", "steady_camera", "fov", "clean_starts", "one_lap",
@@ -29,7 +29,7 @@ const KEYS: [&str; 93] = [
     "upgrade.filmic", "upgrade.air", "upgrade.nightlights", "upgrade.raytracing", "upgrade.supersample",
     "upgrade.far", "upgrade.roost", "upgrade.dynamic", "upgrade.bounce", "upgrade.fsr", "upgrade.closeup",
     "upgrade.wind", "upgrade.litair", "upgrade.grime", "upgrade.curves", "upgrade.cloudshade",
-    "upgrade.reuse", "upgrade.deband", "upgrade.menus",
+    "upgrade.reuse", "upgrade.deband", "upgrade.menus", "enable_flips",
 ];
 
 /// A byte with this bit is key `b & 0x7f`, a switch turned the other way
