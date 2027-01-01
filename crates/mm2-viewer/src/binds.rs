@@ -209,6 +209,9 @@ pub struct Binds {
     /// The race keys changed from the factory's, in [`Extra::ALL`]'s
     /// order; none keeps the factory's.
     pub extra: [Option<Vec<Bind>>; Extra::ALL.len()],
+    /// Set up on the Controller Setup screen: these bindings count in
+    /// races with the More control bindings extra off too.
+    pub pad_setup: bool,
 }
 
 impl Binds {
@@ -244,6 +247,7 @@ impl Binds {
                         b.extra[i] = Some(list);
                     }
                 }
+                "setup" if k.eq_ignore_ascii_case("Used") => b.pad_setup = v.trim() == "1",
                 _ => {}
             }
         }
@@ -267,6 +271,9 @@ impl Binds {
                 let v: Vec<String> = list.iter().map(|b| b.text()).collect();
                 let _ = write!(out, "{}={}\r\n", e.key(), v.join(","));
             }
+        }
+        if self.pad_setup {
+            out.push_str("\r\n[Setup]\r\nUsed=1\r\n");
         }
         out
     }

@@ -6820,10 +6820,12 @@ impl App {
                         };
                         // Jake Richardson's bindings, with the extra on; off,
                         // the game's own map and race keys.
-                        self.binds = if tweaks::more().more_binds { p.binds.clone() } else { binds::Binds::default() };
+                        // Or set up on the Controller Setup screen.
+                        let own = tweaks::more().more_binds || p.binds.pad_setup;
+                        self.binds = if own { p.binds.clone() } else { binds::Binds::default() };
                         // A game pad gets buttons for the actions left on keys.
                         if pad_device(&self.pads) == 3 {
-                            let taken = if tweaks::more().more_binds { self.binds.buttons() } else { Vec::new() };
+                            let taken = if own { self.binds.buttons() } else { Vec::new() };
                             self.pad_map = input::with_pad_extras(self.pad_map, &taken, tweaks::more().kahuna_click);
                         }
                         // For a player's log: the map the race reads.

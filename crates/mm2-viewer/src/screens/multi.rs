@@ -1861,6 +1861,26 @@ impl Screen for Multi {
         }
     }
 
+    // The options over the lobby take the pad's inputs for their
+    // Controls page and Controller Setup.
+    fn wants_pad(&self) -> bool {
+        matches!(&self.view, View::Lobby { sub: Some(s), .. } if s.wants_pad())
+    }
+
+    fn pad(&mut self, cx: &mut Cx, input: (i32, i32)) -> Go {
+        match &mut self.view {
+            View::Lobby { sub: Some(s), .. } => s.pad(cx, input),
+            _ => Go::Stay,
+        }
+    }
+
+    fn pad_bind(&mut self, cx: &mut Cx, bind: crate::binds::Bind) -> Go {
+        match &mut self.view {
+            View::Lobby { sub: Some(s), .. } => s.pad_bind(cx, bind),
+            _ => Go::Stay,
+        }
+    }
+
     fn wants_joins(&self) -> bool {
         self.local.is_some() && matches!(self.view, View::Lobby { sub: None, .. })
     }
