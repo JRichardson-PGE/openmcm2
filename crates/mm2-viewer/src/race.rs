@@ -71,6 +71,9 @@ pub const AI_OFF_COURSE_RESET: f32 = 5.0;
 /// course is searched (0x572988, 0x57298c).
 const RACE_AHEAD: f32 = 100.0;
 const RACE_BEHIND: f32 = 50.0;
+/// A rider over the finish line before going this far, ft, is still on the
+/// way out from the start.
+const START_RUN: f32 = 150.0;
 /// After the finish of a Baja or Enduro, a computer rider pulls off to
 /// the side at 40 ft/s for this long, then stops (bike +0x80c, 0x415170).
 const GATE_PULL_OFF: f32 = 2.0;
@@ -124,6 +127,17 @@ pub struct Course {
     /// next node's first leg at its end, so that leg is jumped over:
     /// the point after the next node's first.
     hop: Vec<Option<usize>>,
+    /// The node each point is in.
+    node: Vec<usize>,
+    /// The course's nodes, with every node each one leads to: a course can
+    /// split into several ways round.
+    nodes: Vec<Stretch>,
+    /// Where the leg from each point ends (none from a node's last point,
+    /// but where the next node starts somewhere else), and the leg's level
+    /// length.
+    legs: Vec<Option<(usize, f32)>>,
+    /// Each point's distance from the start of its node.
+    upto: Vec<f32>,
     /// Points in one lap.
     lap: usize,
     finish: Line,
@@ -134,6 +148,14 @@ pub struct Course {
     /// The finish line's place, as the race order measures to it
     /// (0x4e5f40).
     finish_place: Option<Place>,
+}
+
+/// One of the course's nodes.
+#[derive(Debug, Clone, Default)]
+struct Stretch {
+    length: f32,
+    /// The nodes it leads to.
+    links: Vec<usize>,
 }
 
 impl Course {
@@ -198,6 +220,31 @@ impl Course {
                 hop[first[n] + last] = Some(next[f]);
             }
         }
+        // The nodes as the game keeps them (0x5160f0 on).
+        let mut nodes = Vec::with_capacity(def.nodes.len());
+        let (mut node_of, mut legs, mut upto) = (Vec::new(), Vec::new(), Vec::new());
+        for (n, node) in def.nodes.iter().enumerate() {
+            let mut links: Vec<usize> = node.links.iter().map(|&l| l as usize).filter(|&l| l < def.nodes.len()).collect();
+            if links.is_empty() {
+                links.push(n);
+            }
+            let count = node.sections.len();
+            let mut length = 0.0;
+            for i in first[n]..first[n] + count {
+                let to = if i + 1 < first[n] + count {
+                    Some(i + 1)
+                } else {
+                    // The next node nearly always starts where this one
+                    // ends.
+                    Some(first[links[0]]).filter(|&f| f < points.len() && (points[f] - points[i]).length() >= 0.5)
+                };
+                node_of.push(n);
+                upto.push(length);
+                legs.push(to.map(|to| (to, flat(points[to] - points[i]).length())));
+                length += legs[i].map_or(0.0, |(_, l)| l);
+            }
+            nodes.push(Stretch { length, links });
+        }
         // Walk well into the loop, then count its length.
         let mut at = 0;
         for _ in 0..points.len() {
@@ -216,28 +263,20 @@ impl Course {
             speeds,
             next,
             hop,
+            node: node_of,
+            nodes,
+            legs,
+            upto,
             lap,
             finish,
             start: None,
             finish_place: None,
         };
-        if let Some(line) = def.start_line() {
-            let way = Vec3::from(line.direction);
-            course.start = course
-                .places(Vec3::from(line.position))
-                .into_iter()
-                .max_by(|a, b| course.way(*a).dot(way).total_cmp(&course.way(*b).dot(way)))
-                .map(|p| Place {
-                    leg: p.leg,
-                    t: p.t,
-                });
-        }
-        let way = Vec3::from(course.finish.direction);
-        course.finish_place = course
-            .places(Vec3::from(course.finish.position))
-            .into_iter()
-            .max_by(|a, b| course.way(*a).dot(way).total_cmp(&course.way(*b).dot(way)))
-            .or_else(|| course.nearest_place(Vec3::from(course.finish.position)));
+        // The places on the centre line nearest the lines' middles, as the
+        // game has them (0x516980 on loading): a line may stand a little
+        // off the course's sides.
+        course.start = def.start_line().and_then(|l| course.nearest_place(Vec3::from(l.position)));
+        course.finish_place = course.nearest_place(Vec3::from(course.finish.position));
         Some(course)
     }
 
@@ -298,10 +337,9 @@ impl Course {
         let p = flat(at);
         let mut best: Option<(Place, f32)> = None;
         for leg in 0..self.points.len() {
-            let to = self.next[leg];
-            if to == leg {
+            let Some((to, _)) = self.legs[leg] else {
                 continue;
-            }
+            };
             let (a, b) = (flat(self.points[leg]), flat(self.points[to]));
             let d = b - a;
             let l2 = d.length_squared();
@@ -435,23 +473,33 @@ impl Course {
     }
 
     /// How far on along the course `to` is from `from`, when it is no
-    /// more than `most` ft on (0x51d420).
+    /// more than `most` ft on (0x51d420): the shortest way round, whichever
+    /// ways the course splits.
     fn along(&self, from: Place, to: Place, most: f32) -> Option<f32> {
-        if from.leg == to.leg && from.t <= to.t {
-            return Some((to.t - from.t) * self.leg_length(from.leg));
-        }
-        let mut d = (1.0 - from.t) * self.leg_length(from.leg);
-        let mut leg = self.next[from.leg];
-        for _ in 0..self.points.len() {
-            if d > most {
-                return None;
+        let far = |p: Place| self.upto[p.leg] + p.t * self.legs[p.leg].map_or(0.0, |(_, l)| l);
+        let (a, b) = (self.node[from.leg], self.node[to.leg]);
+        let d = if a == b && (from.leg < to.leg || from.leg == to.leg && from.t <= to.t) {
+            far(to) - far(from)
+        } else {
+            self.nodes[a].length - far(from) + self.between(a, b)? + far(to)
+        };
+        (d <= most).then_some(d)
+    }
+
+    /// The shortest way from the end of node `a` to the start of node `b`
+    /// (0x5179f0).
+    fn between(&self, a: usize, b: usize) -> Option<f32> {
+        let mut reach: Vec<(usize, f32)> = self.nodes[a].links.iter().map(|&n| (n, 0.0)).collect();
+        let mut done = vec![false; self.nodes.len()];
+        while let Some(k) = (0..reach.len()).min_by(|&x, &y| reach[x].1.total_cmp(&reach[y].1)) {
+            let (n, d) = reach.swap_remove(k);
+            if n == b {
+                return Some(d);
             }
-            if leg == to.leg {
-                let d = d + to.t * self.leg_length(leg);
-                return (d <= most).then_some(d);
+            if !std::mem::replace(&mut done[n], true) {
+                let on = &self.nodes[n];
+                reach.extend(on.links.iter().filter(|&&l| !done[l]).map(|&l| (l, d + on.length)));
             }
-            d += self.leg_length(leg);
-            leg = self.next[leg];
         }
         None
     }
@@ -465,10 +513,9 @@ impl Course {
         let p = flat(at);
         let mut found = Vec::new();
         for leg in 0..self.points.len() {
-            let to = self.next[leg];
-            if to == leg {
+            let Some((to, _)) = self.legs[leg] else {
                 continue;
-            }
+            };
             let (a, b) = (self.points[leg], self.points[to]);
             let ([a0, a1], [b0, b1]) = (self.edges[leg], self.edges[to]);
             if !inside(p, &[a0, b0, b, b1, a1, a]) {
@@ -2338,10 +2385,30 @@ impl Racer {
         self.status.off = 0.0;
     }
 
+    /// How far round the lap race's tracker has the rider: at first, just
+    /// past the start line (0x4e63e0).
+    fn lap_progress(&self, course: &Course) -> Option<Place> {
+        let start = course.start.or(course.finish_place)?;
+        Some(match (self.status.placed, self.status.progress) {
+            (Some(_), Some(p)) => p,
+            _ => Place { leg: start.leg, t: start.t + 0.1 },
+        })
+    }
+
     /// Moves the course target past points the bike has reached, and counts
     /// laps over the finish line.
     fn track(&mut self, course: &Course, clock: f32, laps: u32, gates: bool) {
-        let p = flat(self.bike.position());
+        let at = self.bike.position();
+        // A rider who went wide of a point, cut a corner or took another
+        // way round where the course splits never passes the target: on from
+        // where the tracker has the rider, which is what the game goes by.
+        if !gates && self.status.on && !self.bike.crashed() && course.place(at, self.target).is_none() {
+            if let Some(p) = self.status.placed {
+                self.target = course.next[p.leg];
+                self.upright_target = None;
+            }
+        }
+        let p = flat(at);
         for _ in 0..course.points.len() {
             let Some(next) = course.past(self.target, p) else { break };
             self.target = next;
@@ -2358,8 +2425,21 @@ impl Racer {
         let probe = self.bike.position() + self.bike.forward() * 3.5;
         let crossed = course.finish_line().crossed(self.probe, probe, true);
         self.probe = probe;
-        // A lap counts once most of the course has gone by.
-        if crossed && self.passed * 10 >= course.lap * 6 && self.finished.is_none() {
+        // Only the tracker's place says a lap has been ridden, as in the
+        // game: on the course, its progress under 100 ft short of the
+        // finish. (Counting course points passed instead missed laps on
+        // players' tracks, and the tracker, which waits at the finish for
+        // the lap, then took the rider for off the course.)
+        let due = crossed
+            && self.finished.is_none()
+            && course.finish_place.zip(self.lap_progress(course)).is_some_and(|(finish, progress)| {
+                (0.0..RACE_AHEAD).contains(&course.distance(progress, finish)) && course.place_near(probe, progress).0
+            });
+        // A finish just past the start line (the free tracks' stands up to
+        // 120 ft on) is passed on the way out: the lap starts there.
+        if due && self.laps == 0 && self.status.ridden < START_RUN {
+            self.status.passed_finish = true;
+        } else if due {
             self.laps += 1;
             self.passed = 0;
             self.lap_times.push(clock - self.lap_start);
@@ -2394,6 +2474,10 @@ struct LapStatus {
     lap_offset: i32,
     /// Laps already moved on past the finish.
     laps: u32,
+    /// How far its progress has come in all, ft (+0x14).
+    ridden: f32,
+    /// It passed the finish on its way out from the start, not for a lap.
+    passed_finish: bool,
     on: bool,
     off: f32,
 }
@@ -4000,7 +4084,7 @@ impl Race {
     /// have all moved (0x4e63e0), and the order it keeps (0x4e5f40).
     fn lap_status(&mut self, frame: f32) {
         let Some(course) = &self.course else { return };
-        let (Some(start), Some(finish)) = (course.start.or(course.finish_place), course.finish_place) else {
+        let Some(finish) = course.finish_place else {
             return;
         };
         let riders: Vec<usize> =
@@ -4022,13 +4106,8 @@ impl Race {
                 Bike::Taped(b) => b.forward(),
             };
             let probe = r.bike.position() + look * 3.5;
+            let Some(mut progress) = r.lap_progress(course) else { return };
             let st = &mut r.status;
-            // A rider starts from just past the start line.
-            let progress = match (st.placed, st.progress) {
-                (Some(_), Some(p)) => p,
-                _ => Place { leg: start.leg, t: start.t + 0.1 },
-            };
-            let mut progress = progress;
             let (on, mut placed) = course.place_near(probe, progress);
             st.on = on;
             if on {
@@ -4039,13 +4118,14 @@ impl Race {
                     placed = progress;
                 }
                 // Over the finish for a lap: on from just past it.
-                if r.laps > st.laps {
+                if r.laps > st.laps || std::mem::take(&mut st.passed_finish) {
                     st.laps = r.laps;
                     progress = Place { leg: finish.leg, t: finish.t + 1e-5 };
                 }
                 st.step = course.distance(progress, placed);
                 if st.step > 0.0 && st.step < RACE_AHEAD && st.step < goal {
                     progress = placed;
+                    st.ridden += st.step;
                 }
             } else {
                 st.off += frame;
@@ -4546,6 +4626,155 @@ mod tests {
         }
         // At the usual frame, as before: the clock's share of it.
         assert_eq!(ai_share(AI_FRAME, AI_FRAME, 0.01), 0.01 / AI_FRAME);
+    }
+
+    /// Rides `path` at 50 ft/s as racer 0 of a three-lap race on `d`:
+    /// where each lap counted, ft along the path, and the longest the
+    /// tracker had the rider off the course, s.
+    fn ride(d: &TrackDef, path: &[[f32; 2]]) -> (Vec<f32>, f32) {
+        let terrain = mm2_formats::trn::Terrain {
+            kind: 1,
+            size: 65,
+            heights: vec![0.0; 65 * 65],
+            normals: vec![[0, 127, 0]; 65 * 65],
+            surfaces: vec![0; 65 * 65],
+            scale: 30.0,
+            textures: Vec::new(),
+            tiles: Vec::new(),
+        };
+        let world = mm2_physics::collision::World::default();
+        let zones = Default::default();
+        let ground = TrackGround { terrain: &terrain, world: &world, zones: &zones, edge: true };
+        let path: Vec<Vec3> = path.iter().map(|p| Vec3::new(p[0], 0.0, p[1])).collect();
+        let mut race = Race::new(&ground, &[(0, path[0]), (1, path[0])], 1, path[1] - path[0], Some(d), 3, Spec::default(), Vec::new()).unwrap();
+        let course = race.course.clone().unwrap();
+        let (mut laps, mut off, mut gone) = (Vec::new(), 0.0f32, 0.0);
+        for leg in path.windows(2) {
+            let (way, length) = ((leg[1] - leg[0]).normalize(), (leg[1] - leg[0]).length());
+            for k in 0..length as usize {
+                let r = &mut race.racers[0];
+                if let Bike::Computer(b) = &mut r.bike {
+                    (b.rider.position, b.rider.look) = (leg[0] + way * k as f32, way);
+                }
+                r.track(&course, gone / 50.0, 3, false);
+                if r.laps as usize > laps.len() {
+                    laps.push(gone);
+                }
+                race.lap_status(1.0 / 50.0);
+                off = off.max(race.racers[0].status.off);
+                gone += 1.0;
+            }
+        }
+        (laps, off)
+    }
+
+    /// A node of `width` ft through `points`.
+    fn node(points: &[[f32; 2]], width: f32, links: &[u32]) -> Node {
+        let sections = (0..points.len())
+            .map(|i| {
+                let (a, b) = (points[i.saturating_sub(1)], points[(i + 1).min(points.len() - 1)]);
+                let way = Vec3::new(b[0] - a[0], 0.0, b[1] - a[1]).normalize();
+                let side = Vec3::new(way.z, 0.0, -way.x) * width / 2.0;
+                let c = Vec3::new(points[i][0], 0.0, points[i][1]);
+                CrossSection { center: c.into(), edges: [(c + side).into(), (c - side).into()], speed: None }
+            })
+            .collect();
+        Node { sections, links: links.to_vec(), ..Default::default() }
+    }
+
+    fn line(at: [f32; 2], way: [f32; 2], half: f32) -> Option<Line> {
+        Some(Line { position: [at[0], 0.0, at[1]], direction: [way[0], 0.0, way[1]], across: [way[1] * half, 0.0, -way[0] * half], width: 2.0 * half })
+    }
+
+    /// A loop with a point every 20 ft, 60 ft wide, from (300, 300) up, and
+    /// the start road joining it near its end, just before the finish.
+    fn late_start() -> TrackDef {
+        let corners = [[300.0, 300.0], [300.0, 700.0], [700.0, 700.0], [700.0, 300.0], [300.0, 300.0]];
+        let mut points: Vec<[f32; 2]> = Vec::new();
+        for w in corners.windows(2) {
+            points.extend((0..20).map(|k| [0, 1].map(|c| w[0][c] + (w[1][c] - w[0][c]) * k as f32 / 20.0)));
+        }
+        points.push(corners[4]);
+        // The join: (600, 300), 65 points on and 15 short of the end.
+        TrackDef {
+            nodes: vec![node(&[[600.0, 100.0], [600.0, 300.0]], 60.0, &[2]), node(&points[..=65], 60.0, &[2]), node(&points[65..], 60.0, &[1])],
+            start: line([600.0, 100.0], [0.0, 1.0], 20.0),
+            finish: line([400.0, 300.0], [-1.0, 0.0], 30.0),
+        }
+    }
+
+    /// Where the start road joins the lap near its end, as on many players'
+    /// tracks, the first crossing of the finish counts a lap, as in the
+    /// game. It used not to for lack of course points passed, and the
+    /// tracker then put the rider back before the finish.
+    #[test]
+    fn a_lap_counts_from_a_start_that_joins_part_way_round() {
+        let lap = [[300.0, 300.0], [300.0, 700.0], [700.0, 700.0], [700.0, 300.0]];
+        let mut path = vec![[600.0, 100.0], [600.0, 300.0]];
+        path.extend(lap.iter().chain(&lap).chain(&[[300.0, 300.0]]));
+        let (laps, off) = ride(&late_start(), &path);
+        assert_eq!(laps.len(), 3, "{laps:?}");
+        assert!((laps[0] - 400.0).abs() < 10.0, "{laps:?}");
+        assert!(off < 1.0, "off the course for {off} s");
+    }
+
+    /// Riding wide of the course's points all the way round counts too.
+    #[test]
+    fn a_lap_counts_riding_wide() {
+        let lap = [[275.0, 275.0], [275.0, 725.0], [725.0, 725.0], [725.0, 275.0]];
+        let mut path = vec![[600.0, 100.0], [600.0, 275.0]];
+        path.extend(lap.iter().chain(&lap).chain(&[[300.0, 275.0]]));
+        let (laps, off) = ride(&late_start(), &path);
+        assert_eq!(laps.len(), 3, "{laps:?}");
+        assert!(off < 2.0, "off the course for {off} s");
+    }
+
+    /// A start line standing off the course's side still starts the rider
+    /// from the course beside it, not from the finish.
+    #[test]
+    fn a_start_line_off_the_side_starts_from_beside_it() {
+        let mut d = late_start();
+        d.start = line([600.0, 98.0], [0.0, 1.0], 20.0);
+        let c = Course::new(&d).unwrap();
+        assert!(c.places(Vec3::new(600.0, 0.0, 98.0)).is_empty());
+        assert_eq!(c.start, Some(Place { leg: 0, t: 0.0 }));
+    }
+
+    /// A finish just up the straight from the start line (the free tracks')
+    /// isn't a lap on the way out.
+    #[test]
+    fn passing_the_finish_from_the_start_is_no_lap() {
+        let mut d = late_start();
+        d.start = line([500.0, 300.0], [-1.0, 0.0], 30.0);
+        let lap = [[300.0, 300.0], [300.0, 700.0], [700.0, 700.0], [700.0, 300.0]];
+        let mut path = vec![[500.0, 300.0]];
+        path.extend(lap.iter().chain(&[[300.0, 300.0]]));
+        let (laps, off) = ride(&d, &path);
+        assert_eq!(laps.len(), 1, "{laps:?}");
+        assert!(laps[0] > 1600.0 && off < 1.0, "{laps:?}, off the course for {off} s");
+    }
+
+    /// Where a course splits, every way round is on it.
+    #[test]
+    fn a_split_course_follows_either_way() {
+        let (a, b) = ([300.0, 300.0], [300.0, 700.0]);
+        let d = TrackDef {
+            nodes: vec![
+                node(&[a, [300.0, 500.0], b], 40.0, &[1, 2]),
+                node(&[b, [500.0, 700.0], [500.0, 300.0], a], 40.0, &[0]),
+                node(&[b, [100.0, 700.0], [100.0, 300.0], a], 40.0, &[0]),
+            ],
+            start: line(a, [0.0, 1.0], 20.0),
+            finish: line([300.0, 600.0], [0.0, 1.0], 20.0),
+        };
+        // Each way from its own side of the road: a rider square on both
+        // at the split is on the first, in the game too.
+        let right = [[301.0, 300.0], [301.0, 700.0], [500.0, 700.0], [500.0, 300.0]];
+        let left = [[299.0, 300.0], [299.0, 700.0], [100.0, 700.0], [100.0, 300.0]];
+        let path: Vec<_> = right.iter().chain(&left).chain(&[a, b]).copied().collect();
+        let (laps, off) = ride(&d, &path);
+        assert_eq!(laps.len(), 3, "{laps:?}");
+        assert!(off < 1.0, "off the course for {off} s");
     }
 
     #[test]
