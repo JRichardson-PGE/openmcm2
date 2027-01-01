@@ -186,6 +186,11 @@ impl Default for Governor {
 }
 
 impl Governor {
+    /// One that only changes the size, setting no effects aside.
+    pub fn size_only() -> Governor {
+        Governor { sheds: false, ..Governor::default() }
+    }
+
     /// After a frame that took `real` seconds when `wanted` was the time a
     /// frame should take (the screen's beat with VSync, else a 60th of a
     /// second or the frame cap), with `room` to grow before the scene is

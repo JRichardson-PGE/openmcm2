@@ -2010,6 +2010,11 @@ pub struct ObjectRenderer {
     /// graphics cards' OpenGL has no storage buffers in vertex shaders.)
     node_buffers: Option<(wgpu::Buffer, wgpu::Buffer)>,
     last_nodes: std::cell::RefCell<Vec<[f32; 16]>>,
+    /// The pose each animated model's vertices on the card were last bent
+    /// to (morphs and smooth joints): bent again only once it changes, so
+    /// split screen's other pictures of the same moment use them as they
+    /// are.
+    bent: std::cell::RefCell<Vec<Option<Vec<Mat4>>>>,
     /// Draws the moving models' motion (fs_motion), with its views.
     motion: Option<(wgpu::RenderPipeline, wgpu::Buffer, wgpu::BindGroup)>,
     animated: Vec<AnimatedModel>,
@@ -2760,6 +2765,7 @@ impl ObjectRenderer {
             nodes,
             node_buffers,
             last_nodes: std::cell::RefCell::new(Vec::new()),
+            bent: std::cell::RefCell::new(Vec::new()),
             motion,
             animated: mesh.animated.clone(),
             node_count,
@@ -3011,8 +3017,13 @@ impl ObjectRenderer {
             };
         }
         let mut offsets = Vec::new();
-        for a in &self.animated {
+        let mut bent = self.bent.borrow_mut();
+        bent.resize(self.animated.len(), None);
+        for (a, bent) in self.animated.iter().zip(bent.iter_mut()) {
             let world = a.pose(time, &mut nodes);
+            if a.morph.is_none() && a.skin.is_none() || bent.as_ref() == Some(&world) {
+                continue;
+            }
             if let Some((morphs, first, rest, derived)) = &a.morph {
                 offsets.resize(rest.len(), Vec3::ZERO);
                 morphs.apply(&world, &mut offsets);
@@ -3060,6 +3071,7 @@ impl ObjectRenderer {
                     }
                 }
             }
+            *bent = Some(world);
         }
         write_nodes(queue, &self.nodes, &nodes);
         let Some((now, nodes_before)) = &self.node_buffers else { return };

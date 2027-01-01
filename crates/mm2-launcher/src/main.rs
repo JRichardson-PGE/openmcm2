@@ -2110,6 +2110,11 @@ impl Launcher {
                 parts.push(if s.resolution == "auto" { "Auto resolution".into() } else { format!("{} resolution", s.resolution) });
             } else {
                 parts.push("Original".into());
+                match s.more.original_res {
+                    100 => {}
+                    0 => parts.push("Auto 3D resolution".into()),
+                    n => parts.push(format!("{n}% 3D resolution")),
+                }
             }
             ui.horizontal_wrapped(|ui| {
                 for p in &parts {
@@ -2883,6 +2888,7 @@ impl Launcher {
                 s.auto = false;
             }
         }
+        original_res_card(ui, s);
         look::card(ui, icon::ICON_MEMORY, "Textures and troubleshooting", |ui| {
             let width = ui.available_width();
             ui.horizontal(|ui| {
@@ -3581,6 +3587,33 @@ fn grouped() -> Vec<(&'static str, Vec<&'static str>)> {
         .enumerate()
         .map(|(i, g)| (g.0, g.1.iter().copied().chain(if i == last { rest.clone() } else { vec![] }).collect()))
         .collect()
+}
+
+/// How big the original look's 3D scene is drawn. Shown with every look:
+/// split screen always draws the original one.
+fn original_res_card(ui: &mut egui::Ui, s: &mut Settings) {
+    use look::{icon, Choice};
+    let title = if s.enhanced { "3D resolution (split screen)" } else { "3D resolution" };
+    look::card(ui, icon::ICON_SPEED, title, |ui| {
+        let choices: Vec<_> = settings::ORIGINAL_RES
+            .iter()
+            .map(|&(n, name)| {
+                Choice::new(n, name).hover(match n {
+                    100 => "The whole screen's: the sharpest, as the game always drew it.".to_string(),
+                    0 => "Follows the frame rate: all of the screen's while the game keeps up, smaller (down to 60%) while frames come late.".to_string(),
+                    n => format!("{n}% of the screen's width and height: {}% of the pixels to draw.", (n * n + 50) / 100),
+                })
+            })
+            .collect();
+        if let Some(n) = look::segmented(ui, s.more.original_res, &choices) {
+            s.more.original_res = n;
+        }
+        look::note(
+            ui,
+            if s.enhanced { "Lower is faster. For split screen and F3's original look." } else { "Lower is faster. Split screen too." },
+            "Draws the original look's 3D scene with fewer pixels and stretches it over the screen, for a better frame rate on a laptop's built-in graphics. The menus and the race display stay sharp. Split screen always draws the original look, so it uses this too; the enhanced look has its own Scene resolution under Advanced.",
+        );
+    });
 }
 
 /// Inside Advanced: the picture's settings, then the effects by group.
