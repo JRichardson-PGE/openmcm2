@@ -1521,6 +1521,10 @@ pub struct Track {
     world: mm2_physics::collision::World,
     /// The player's bike.
     spec: Spec,
+    /// Each racer's bike as a player's, by racer, where the menus gave
+    /// them one (split screen's players ride theirs).
+    #[cfg_attr(not(feature = "pads"), allow(dead_code))]
+    specs: Vec<Option<Spec>>,
     objects: ObjectMesh,
     start: Start,
     course: Option<TrackDef>,
@@ -3076,6 +3080,18 @@ async fn load_track_steps(
         .as_deref()
         .map(|res| player_spec(res, cc))
         .unwrap_or_default();
+    // Each racer's bike as a player would ride it, for split screen's
+    // players on their own bikes (the first few racers): one read of the
+    // presets for each size.
+    let mut sized: std::collections::HashMap<u32, Spec> = std::collections::HashMap::from([(cc, spec.clone())]);
+    let specs: Vec<Option<Spec>> = rides
+        .iter()
+        .take(split::MOST)
+        .map(|r| {
+            let (r, res) = (r.as_ref()?, bikes_res.as_deref()?);
+            Some(sized.entry(r.bike.cc).or_insert_with(|| player_spec(res, r.bike.cc)).clone())
+        })
+        .collect();
     let sky = load_sky(res.as_deref(), scene.as_ref(), &archive);
     load_step().await;
     let fog = scene.as_ref().and_then(|s| s.fog_color);
@@ -3646,6 +3662,7 @@ async fn load_track_steps(
         terrain_textures,
         world,
         spec,
+        specs,
         objects,
         start,
         course,
@@ -4772,6 +4789,7 @@ fn replay_setup(game: &Path, tape: &mm2_formats::vcr::Tape) -> Option<frontend::
             .filter(|_| event == frontend::EventKind::Baja)
             .map(|(count, seed)| gates::RandomGates { count, seed }),
         mascot: false,
+        local: Vec::new(),
     })
 }
 
@@ -5835,6 +5853,10 @@ struct App {
     /// The pad's triggers pulled last frame, while the controls page
     /// waits for an input.
     triggers_pulled: [bool; 2],
+    /// The pads whose START was down last frame in the Split Screen
+    /// lobby, by [`pad::Pads::ids`]'s number.
+    #[cfg_attr(not(feature = "pads"), allow(dead_code))]
+    join_held: Vec<usize>,
     /// Split screen (an extra): the players at this computer, the first
     /// the race's own player; empty, one player as the game has it.
     split: Vec<split::Player>,
@@ -6214,6 +6236,7 @@ impl App {
             pad_map: input::factory_pad(),
             binds: binds::Binds::default(),
             triggers_pulled: [false; 2],
+            join_held: Vec::new(),
             split: Vec::new(),
             split_look: None,
             split_keys: HashSet::new(),
@@ -6549,7 +6572,7 @@ impl App {
             self.no_truck |= ride.bike.truck.take().is_some();
         }
         // Trucks for the computer's riders too (Moto-Tag's chase on bikes).
-        if game.is_some() || !tweaks::more().bike_rivals && !tweaks::more().split_screen && setup.net.is_none() && self.tape.is_none() && setup.event != frontend::EventKind::Tag {
+        if game.is_some() || !tweaks::more().bike_rivals && !tweaks::more().split_screen && setup.local.is_empty() && setup.net.is_none() && self.tape.is_none() && setup.event != frontend::EventKind::Tag {
             if let Some(mine) = setup.ride.as_ref().and_then(|r| r.bike.truck.clone()) {
                 truck_grid(&mine, setup.opponents as usize + 1, &mut setup.rides);
             }
@@ -6822,7 +6845,7 @@ impl App {
                     });
                 }
                 // Split screen (an extra): a rider for each pad and the keyboard.
-                self.setup_split(&track, setup.net.is_none() && setup.mode != frontend::GHOST && game.is_none());
+                self.setup_split(&track, setup.net.is_none() && setup.mode != frontend::GHOST && game.is_none(), &setup.local);
                 // The monster truck picked: the race starts in it (split
                 // screen's first player rides the bike).
                 self.drive = truck.filter(|_| self.split.is_empty()).and_then(|_| truck_picked(&mut track, mine_at));
@@ -7319,6 +7342,7 @@ impl App {
                         net: None,
                         random_gates: None,
                         mascot: false,
+                        local: Vec::new(),
                     },
                 };
                 self.keys.clear();
@@ -7948,13 +7972,20 @@ impl App {
         }
     }
 
-    /// Split screen (an extra): shares a single race out to a player for
-    /// each pad and the keyboard, on bikes the computer would have ridden.
-    fn setup_split(&mut self, track: &Track, allowed: bool) {
+    /// Split screen: shares a single race out to the players the Split
+    /// Screen lobby had join (`joined`), each on the bike they picked, or
+    /// with the launcher's extra to a player for each pad (and the
+    /// keyboard), on bikes the computer would have ridden.
+    fn setup_split(&mut self, track: &Track, allowed: bool, joined: &[Option<usize>]) {
         self.end_split();
+        #[cfg(not(feature = "pads"))]
+        let _ = (track, allowed, joined);
         #[cfg(feature = "pads")]
         {
-            if !allowed || !tweaks::more().split_screen || self.replay.is_some() {
+            // The Split Screen lobby's players, or with the launcher's
+            // extra every pad plugged in.
+            let lobby = !joined.is_empty();
+            if !allowed || !(lobby || tweaks::more().split_screen) || self.replay.is_some() {
                 return;
             }
             let Some(r) = &mut self.race else { return };
@@ -7962,14 +7993,20 @@ impl App {
             let free: Vec<usize> = (0..r.racers.len())
                 .filter(|&i| i != r.player && r.ghost != Some(i) && !r.away(i))
                 .collect();
-            let players = split::players(&ids, free.len() + 1);
+            let players = if lobby {
+                split::from_lobby(joined, free.len() + 1)
+            } else {
+                split::players(&ids, free.len() + 1, tweaks::more().split_keyboard_rider)
+            };
             if players.is_empty() {
                 eprintln!("split screen: needs a pad and a computer rider to take over ({} pads, {} riders)", ids.len(), free.len());
                 return;
             }
             let ground = track.ground();
             for &i in free.iter().take(players.len() - 1) {
-                r.add_seat(&ground, i);
+                // From the lobby, each rides the bike they picked.
+                let spec = track.specs.get(i).cloned().flatten().filter(|_| lobby);
+                r.add_seat(&ground, i, spec);
             }
             // Not a lap for the leaderboards or the records.
             r.jumped = true;
@@ -8628,6 +8665,32 @@ impl App {
             return;
         }
         let now = self.start.elapsed().as_secs_f32();
+        let Some(f) = &mut self.front else { return };
+        // The Split Screen lobby: START on a pad joins (or leaves) with
+        // that pad, each pad read on its own.
+        if f.wants_joins() {
+            let Some(pads) = &mut self.pads else { return };
+            let mut held = Vec::new();
+            for id in pads.ids() {
+                pads.set_only(Some(Some(id)));
+                if pads.button(pad::START) {
+                    held.push(id);
+                }
+            }
+            pads.set_only(None);
+            let fresh: Vec<usize> = held.iter().copied().filter(|id| !self.join_held.contains(id)).collect();
+            self.join_held = held;
+            for id in fresh {
+                let Some(f) = &mut self.front else { return };
+                let next = f.join(&self.audio, Some(id));
+                if !matches!(next, frontend::Next::Stay) {
+                    self.next(next);
+                    return;
+                }
+            }
+        } else {
+            self.join_held.clear();
+        }
         let Some(f) = &mut self.front else { return };
         if f.wants_pad() {
             // As the fork's bindings have them too: a stick's side, and

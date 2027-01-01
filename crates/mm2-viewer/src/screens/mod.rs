@@ -173,6 +173,18 @@ pub trait Screen {
         Go::Stay
     }
 
+    /// Whether the screen takes each pad's START on its own, for players
+    /// joining (the Split Screen lobby).
+    fn wants_joins(&self) -> bool {
+        false
+    }
+
+    /// A pad's START (by [`crate::pad::Pads::ids`]'s number), when the
+    /// screen [`wants_joins`](Screen::wants_joins).
+    fn join(&mut self, _cx: &mut Cx, _pad: usize) -> Go {
+        Go::Stay
+    }
+
     /// Whether the screen is waiting for a joystick input to bind, so the
     /// pad's buttons should not work the pointer.
     fn wants_pad(&self) -> bool {

@@ -130,6 +130,12 @@ pub struct Setup {
     /// A Pro Circuit rider who took the advertising deal stands on the
     /// podium as the sponsor's mascot (`Winnerd.mcf`, 0x45eea9).
     pub mascot: bool,
+    /// Split screen from the Split Screen lobby: its players in order,
+    /// each the pad they ride with (by [`crate::pad::Pads::ids`]'s
+    /// number) or none for the keyboard. Player 1 is the player's racer,
+    /// the others the racers after it, riding `rides`. Empty: one
+    /// player (or the launcher's Split screen extra, as before).
+    pub local: Vec<Option<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -550,6 +556,12 @@ impl Frontend {
         // opens the online races: the server browser.
         d.set_tip("ButZone", "Online races: join races and free roam servers from everywhere, or host your own");
         d.set_tip("ButTCP", "Races on your home network or online, or join a friend by race code");
+        // The IPX button (long gone) opens split screen, as the fork
+        // draws it: up to four players at this computer.
+        d.set_face("ButIPX", Some(crate::ui::Face { fill: 0x4ac2a3, ink: 0x141618 }));
+        d.set_text("ButIPX", "SPLIT SCREEN");
+        d.set_font("ButIPX", 14.0);
+        d.set_tip("ButIPX", "Split screen: up to four players on this computer, each with their own controller and bike");
         if crate::demo::active() {
             for (name, tip) in crate::demo::event_tips() {
                 d.set_tip(name, tip);
@@ -557,7 +569,7 @@ impl Frontend {
         }
         for (name, on) in [
             ("ButTCP", true),
-            ("ButIPX", false),
+            ("ButIPX", true),
             ("ButZone", true),
             ("ButCable", false),
             ("ButModem", false),
@@ -769,6 +781,7 @@ impl Frontend {
             net: None,
             random_gates: None,
             mascot: false,
+            local: Vec::new(),
         })
     }
 
@@ -828,6 +841,29 @@ impl Frontend {
             now: self.now,
         };
         let go = s.key(&mut cx, code);
+        self.go(go)
+    }
+
+    /// Whether the screen up takes each pad's START on its own (the
+    /// Split Screen lobby).
+    #[cfg_attr(not(feature = "pads"), allow(dead_code))]
+    pub fn wants_joins(&self) -> bool {
+        matches!(&self.screen, Screen::Extra(s) if s.wants_joins())
+    }
+
+    /// A pad's START, for the Split Screen lobby.
+    #[cfg_attr(not(feature = "pads"), allow(dead_code))]
+    pub fn join(&mut self, audio: &Audio, pad: Option<usize>) -> Next {
+        let (Screen::Extra(s), Some(pad)) = (&mut self.screen, pad) else {
+            return Next::Stay;
+        };
+        let mut cx = Cx {
+            ui: &mut self.ui,
+            audio: Some(audio),
+            user: &mut self.user,
+            now: self.now,
+        };
+        let go = s.join(&mut cx, pad);
         self.go(go)
     }
 
@@ -1171,6 +1207,12 @@ impl Frontend {
                         }
                         return Next::Stay;
                     }
+                    "butipx" => {
+                        if let Some(m) = screens::multi::Multi::open_local(&mut cx) {
+                            self.screen = Screen::Extra(Box::new(m));
+                        }
+                        return Next::Stay;
+                    }
                     "buttcp" => {
                         if let Some(m) = screens::multi::Multi::open(&mut cx) {
                             self.screen = Screen::Extra(Box::new(m));
@@ -1466,6 +1508,7 @@ impl Frontend {
             net: None,
             random_gates: None,
             mascot: false,
+            local: Vec::new(),
         }
     }
 
@@ -2328,6 +2371,7 @@ impl Frontend {
             random_gates: (self.event == EventKind::Baja && self.mode < GHOST && self.random_gates)
                 .then_some(crate::gates::RandomGates { count: self.gate_count, seed: self.seed }),
             mascot: false,
+            local: Vec::new(),
         })
     }
 

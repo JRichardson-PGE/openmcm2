@@ -2495,6 +2495,9 @@ pub struct Race {
     chase: Chase,
     /// The player's bike.
     spec: Spec,
+    /// Split screen: the other players' own bikes, by racer (the rest
+    /// ride the first player's).
+    seat_specs: Vec<(usize, Spec)>,
     /// For the times given to computer riders the race finishes.
     seed: u32,
     /// The player's trick buttons (the game's buttons 6 and 7).
@@ -2725,6 +2728,7 @@ impl Race {
             time: 0.0,
             lead: START_LEAD,
             spec,
+            seat_specs: Vec::new(),
             seed: 0x1234_5678,
             buttons: [false; 2],
             tricks: Vec::new(),
@@ -2757,8 +2761,10 @@ impl Race {
 
     pub fn restart(&mut self, ground: &TrackGround) {
         let humans: Vec<usize> = self.humans();
+        let seat_specs = &self.seat_specs;
         for (i, r) in self.racers.iter_mut().enumerate() {
-            let me = (humans.contains(&i) || r.truck).then_some(&self.spec);
+            let own = seat_specs.iter().find(|(at, _)| *at == i).map(|(_, s)| s);
+            let me = (humans.contains(&i) || r.truck).then_some(own.unwrap_or(&self.spec));
             let old = std::mem::replace(r, Racer::new(ground, r.object, r.start, r.skill, me));
             // The rider's own settings stay.
             if let (Bike::Player(was), Bike::Player(b)) = (&old.bike, &mut r.bike) {
@@ -2816,12 +2822,17 @@ impl Race {
 
     /// Makes racer `i` another player's at this computer (split screen):
     /// on the player's bike, with a camera of its own.
-    pub fn add_seat(&mut self, ground: &TrackGround, i: usize) {
+    pub fn add_seat(&mut self, ground: &TrackGround, i: usize, spec: Option<Spec>) {
         if i >= self.racers.len() || self.is_human(i) {
             return;
         }
+        if let Some(s) = spec {
+            self.seat_specs.retain(|(at, _)| *at != i);
+            self.seat_specs.push((i, s));
+        }
+        let own = self.seat_specs.iter().find(|(at, _)| *at == i).map_or(&self.spec, |(_, s)| s);
         let r = &mut self.racers[i];
-        let old = std::mem::replace(r, Racer::new(ground, r.object, r.start, r.skill, Some(&self.spec)));
+        let old = std::mem::replace(r, Racer::new(ground, r.object, r.start, r.skill, Some(own)));
         r.timing = old.timing;
         r.lap_gap = old.lap_gap;
         if let Some(c) = &self.course {

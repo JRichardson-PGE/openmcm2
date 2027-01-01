@@ -194,7 +194,48 @@ pub struct Multi {
     joining: Option<f32>,
     /// The game's clock, for the box's waits.
     now: f32,
+    /// The Split Screen lobby (the fork's): the players at this
+    /// computer, with no session.
+    local: Option<Local>,
 }
+
+/// The Split Screen lobby's players, in the order they joined: each
+/// presses START on their controller (the keyboard: Space) to join, and
+/// again to leave. Player 1 takes the profile's name and number.
+#[derive(Default)]
+struct Local {
+    players: Vec<LocalPlayer>,
+    /// Whose bike and rider the Bike & Rider page shows (the lobby's
+    /// `Game` holds theirs while it does).
+    editing: usize,
+}
+
+#[derive(Clone, Copy)]
+struct LocalPlayer {
+    /// The pad they ride with (by [`crate::pad::Pads::ids`]'s number);
+    /// none for the keyboard.
+    pad: Option<usize>,
+    bike: usize,
+    outfit: usize,
+}
+
+/// Each split screen player's word for their controller.
+fn controller(pad: Option<usize>, k: usize) -> String {
+    match pad {
+        Some(_) => format!("Controller {}", k + 1),
+        None => "Keyboard".to_string(),
+    }
+}
+
+/// The Space bar's scan code, which joins the keyboard's rider.
+const SPACE: u32 = 0x39;
+
+/// The lobby's words on how to join.
+const LOCAL_HELP: [&str; 3] = [
+    "SPLIT SCREEN: up to 4 riders on this computer.",
+    "Press START on each controller to join (Space for the keyboard), again to leave.",
+    "BIKE by a rider picks their bike on the Bike & Rider page. Start when everyone's in.",
+];
 
 /// The Event page's controls a joined player may not change.
 const HOST_ONLY: [&str; 18] = [
@@ -351,7 +392,166 @@ impl Multi {
             looking_for: None,
             joining: None,
             now: cx.now,
+            local: None,
         })
+    }
+
+    /// The Split Screen lobby (the fork's): the lobby without a session,
+    /// where the players at this computer join with their controllers.
+    pub fn open_local(cx: &mut Cx) -> Option<Multi> {
+        let mut m = Multi::open(cx)?;
+        m.finder = None;
+        m.local = Some(Local::default());
+        m.chat = LOCAL_HELP.iter().map(|l| l.to_string()).collect();
+        m.lobby(cx);
+        Some(m)
+    }
+
+    /// A controller's START (`None`: the keyboard's Space) in the Split
+    /// Screen lobby: it joins, or leaves if it had.
+    fn local_join(&mut self, cx: &mut Cx, pad: Option<usize>) {
+        let Some(l) = &mut self.local else { return };
+        if let Some(k) = l.players.iter().position(|p| p.pad == pad) {
+            // Whoever is on the Bike & Rider page keeps it.
+            if let Some(p) = l.players.get_mut(l.editing) {
+                (p.bike, p.outfit) = (self.game.bike, self.game.outfit);
+            }
+            let name = controller(pad, k);
+            l.players.remove(k);
+            if l.editing >= l.players.len() || l.editing == k {
+                l.editing = 0;
+            }
+            if let Some(p) = l.players.get(l.editing) {
+                (self.game.bike, self.game.outfit) = (p.bike, p.outfit);
+            }
+            self.say(format!("{name} left."));
+        } else if l.players.len() < crate::split::MOST {
+            let (bike, outfit) = match l.players.get(l.editing) {
+                // Each new rider starts on a different bike of the list.
+                Some(_) => {
+                    let n = self.roster.bikes.len().max(1);
+                    ((self.game.bike + l.players.len()) % n, (self.game.outfit + l.players.len()) % self.roster.outfits.len().max(1))
+                }
+                None => (self.game.bike, self.game.outfit),
+            };
+            l.players.push(LocalPlayer { pad, bike, outfit });
+            let k = l.players.len() - 1;
+            let name = controller(pad, k);
+            self.say(format!("{name} joined as rider {}.", k + 1));
+        } else {
+            self.say("Four riders already: that's the most.".into());
+        }
+        self.fill_players_local(cx);
+        if let View::Lobby { tab: 1, sub: None, .. } = &self.view {
+            self.page(cx, 1);
+        }
+    }
+
+    /// Picks whose bike and rider the Bike & Rider page shows.
+    fn local_edit(&mut self, cx: &mut Cx, k: usize) {
+        let Some(l) = &mut self.local else { return };
+        if k >= l.players.len() {
+            return;
+        }
+        if let Some(p) = l.players.get_mut(l.editing) {
+            (p.bike, p.outfit) = (self.game.bike, self.game.outfit);
+        }
+        l.editing = k;
+        (self.game.bike, self.game.outfit) = (l.players[k].bike, l.players[k].outfit);
+        let name = self.local_name(cx, k);
+        self.say(format!("Bike & Rider: now {name}'s."));
+        self.fill_players_local(cx);
+        self.page(cx, 1);
+    }
+
+    /// Split screen rider `k`'s name: the profile's for the first.
+    fn local_name(&self, cx: &Cx, k: usize) -> String {
+        match k {
+            0 => Self::player(cx),
+            _ => format!("Rider {}", k + 1),
+        }
+    }
+
+    /// The Split Screen lobby's player slots: each rider, their
+    /// controller and a BIKE button, lit on the one the Bike & Rider page
+    /// shows; the next slot says how to join.
+    fn fill_players_local(&mut self, cx: &Cx) {
+        let Some(l) = &self.local else { return };
+        let players = l.players.clone();
+        let editing = l.editing;
+        let names: Vec<String> = (0..players.len()).map(|k| self.local_name(cx, k)).collect();
+        let View::Lobby { base, .. } = &mut self.view else {
+            return;
+        };
+        let slot = |k: usize| if k == 0 { ("UserName".to_string(), "ButRdyUser".to_string()) } else { (format!("NamePlayer{}", k + 1), format!("ButRdyPlayer{}", k + 1)) };
+        for k in 0..8 {
+            let (name, button) = slot(k);
+            let text = match players.get(k) {
+                Some(p) => format!("{} ({})", names[k], controller(p.pad, k)),
+                None if k == players.len() && k < crate::split::MOST => "Press START to join".to_string(),
+                None => String::new(),
+            };
+            base.set_text(&name, text);
+            let on = k < players.len();
+            base.show(&button, on);
+            base.enable(&button, on);
+            show_ready(base, &button, k == editing, ("BIKE", "BIKE"));
+            if !crate::freepack::ui_art_on() {
+                base.set_text(&button, "Bike");
+            }
+        }
+        base.enable("Start", !players.is_empty());
+    }
+
+    /// Start in the Split Screen lobby: the race the Event page set, each
+    /// rider on their own bike with their own controller. The computer
+    /// riders' number stays as picked, the players' on top.
+    fn local_start(&mut self, cx: &mut Cx) -> Go {
+        let Some(l) = &mut self.local else { return Go::Stay };
+        if l.players.is_empty() {
+            self.say("Nobody's in yet: press START on a controller to join.".into());
+            return Go::Stay;
+        }
+        if let Some(p) = l.players.get_mut(l.editing) {
+            (p.bike, p.outfit) = (self.game.bike, self.game.outfit);
+        }
+        let players = l.players.clone();
+        let event = self.game.event;
+        let Some(track) = self.tracks(cx.ui, event).get(self.game.track).cloned() else {
+            return Go::Stay;
+        };
+        let plate = cx.user.profile.plate;
+        let rides: Vec<Option<Ride>> = players
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                // The others' numbers clear of the first player's.
+                let n = if k == 0 { plate } else { 100 + ((plate as usize + k * 111) % 899) as u32 };
+                self.ride_of(p.bike, p.outfit, n)
+            })
+            .collect();
+        let names = (0..players.len()).map(|k| self.local_name(cx, k)).collect();
+        let g = &self.game;
+        let humans = players.len() as u32;
+        Go::Race(Box::new(Setup {
+            event,
+            track: track.path,
+            course: track.course,
+            laps: if g.mode == PRACTICE { 99 } else { g.laps },
+            // No more racers than the single player race has room for.
+            opponents: (g.riders + humans - 1).min(10),
+            mode: g.mode,
+            name: track.name,
+            ride: rides[0].clone(),
+            level: g.level,
+            names,
+            rides: std::iter::once(None).chain(rides.into_iter().skip(1)).collect(),
+            ghost: None,
+            net: None,
+            random_gates: None,
+            mascot: false,
+            local: players.iter().map(|p| p.pad).collect(),
+        }))
     }
 
     /// The Host or Join box straight to the online races (the main
@@ -553,6 +753,7 @@ impl Multi {
             }),
             random_gates: None,
             mascot: false,
+            local: Vec::new(),
         })
     }
 
@@ -640,7 +841,11 @@ impl Multi {
             sub: None,
         };
         self.page(cx, 0);
-        self.fill_players();
+        if self.local.is_some() {
+            self.fill_players_local(cx);
+        } else {
+            self.fill_players();
+        }
     }
 
     fn page(&mut self, cx: &mut Cx, tab: usize) {
@@ -673,8 +878,9 @@ impl Multi {
                 }
             }
         }
+        let local = self.local.as_ref().map(|l| !l.players.is_empty());
         if let View::Lobby { base, .. } = &mut self.view {
-            base.enable("Start", !Self::guest());
+            base.enable("Start", local.unwrap_or(!Self::guest()));
         }
         if let View::Lobby {
             base,
@@ -889,11 +1095,15 @@ impl Multi {
     }
 
     fn ride(&self, plate: u32) -> Option<Ride> {
+        self.ride_of(self.game.bike, self.game.outfit, plate)
+    }
+
+    fn ride_of(&self, bike: usize, outfit: usize, plate: u32) -> Option<Ride> {
         let mut ride = self.roster.default_ride()?;
-        if let Some(b) = self.roster.bikes.get(self.game.bike) {
+        if let Some(b) = self.roster.bikes.get(bike) {
             ride.bike = b.clone();
         }
-        if let Some(o) = self.roster.outfits.get(self.game.outfit) {
+        if let Some(o) = self.roster.outfits.get(outfit) {
             ride.outfit = o.file.clone();
         }
         ride.plate = plate;
@@ -903,6 +1113,9 @@ impl Multi {
     /// Start (`0x4f71e0`): the race the Event page set, once the player
     /// is ready.
     fn start(&mut self, cx: &mut Cx) -> Go {
+        if self.local.is_some() {
+            return self.local_start(cx);
+        }
         // In a session the host starts, once everyone is ready: pressing
         // Start readies the host too. Free roam starts with those who are,
         // in places for everyone: the others drop in when they press
@@ -967,6 +1180,7 @@ impl Multi {
             net: None,
             random_gates: None,
             mascot: false,
+            local: Vec::new(),
         }))
     }
 
@@ -1365,6 +1579,12 @@ impl Multi {
                         }
                         return self.start(cx);
                     }
+                    "butrdyuser" if self.local.is_some() => self.local_edit(cx, 0),
+                    _ if self.local.is_some() && lower.starts_with("butrdyplayer") => {
+                        if let Ok(slot) = lower["butrdyplayer".len()..].parse::<usize>() {
+                            self.local_edit(cx, slot.saturating_sub(1));
+                        }
+                    }
                     "butrdyuser" => {
                         self.ready = !self.ready;
                         show_ready(base, "ButRdyUser", self.ready, MY_READY);
@@ -1620,8 +1840,23 @@ impl Screen for Multi {
     fn key(&mut self, cx: &mut Cx, code: u32) -> Go {
         match &mut self.view {
             View::Lobby { sub: Some(s), .. } => s.key(cx, code),
+            // The keyboard joins the Split Screen lobby with Space, unless
+            // it's typing in a box.
+            View::Lobby { base, page, .. } if self.local.is_some() && code == SPACE && base.editing().is_none() && page.editing().is_none() => {
+                self.local_join(cx, None);
+                Go::Stay
+            }
             _ => Go::Stay,
         }
+    }
+
+    fn wants_joins(&self) -> bool {
+        self.local.is_some() && matches!(self.view, View::Lobby { sub: None, .. })
+    }
+
+    fn join(&mut self, cx: &mut Cx, pad: usize) -> Go {
+        self.local_join(cx, Some(pad));
+        Go::Stay
     }
 
     fn tick(&mut self, cx: &mut Cx) -> Go {
