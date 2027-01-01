@@ -277,6 +277,18 @@ impl Binds {
     }
 
     /// The inputs a race key answers to.
+    /// The pad buttons the player bound here: the game's actions' and
+    /// the race keys they changed to (the factory's share the D-pad with the
+    /// game pad's extras, as before).
+    pub fn buttons(&self) -> Vec<i32> {
+        let mut all: Vec<Bind> = self.main.iter().chain(&self.second).flatten().copied().collect();
+        for (e, list) in Extra::ALL.iter().zip(&self.extra) {
+            let factory = e.factory();
+            all.extend(list.iter().flatten().filter(|b| !factory.contains(b)));
+        }
+        all.into_iter().filter_map(|b| if let Bind::Button(n) = b { Some(n) } else { None }).collect()
+    }
+
     pub fn extra(&self, e: Extra) -> Vec<Bind> {
         let i = Extra::ALL.iter().position(|&x| x == e).unwrap_or(0);
         self.extra[i].clone().unwrap_or_else(|| e.factory())

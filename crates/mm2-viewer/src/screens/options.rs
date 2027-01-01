@@ -876,7 +876,8 @@ impl Options {
         let mut map: [(i32, i32); ACTIONS] = std::array::from_fn(|a| p.keys.get(device, a));
         let game_pad = keys::pad().is_some_and(|i| i.family.is_some());
         if device < crate::input::KEYBOARD && game_pad {
-            map = crate::input::with_pad_extras(map);
+            let taken = if more_binds() { p.binds.buttons() } else { Vec::new() };
+            map = crate::input::with_pad_extras(map, &taken, crate::tweaks::more().kahuna_click);
         }
         let mut keys: Vec<String> = map
             .iter()

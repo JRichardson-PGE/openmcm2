@@ -638,6 +638,9 @@ pub struct More {
     /// with the first pad's player, so only pads get riders
     /// (`--split-keyboard-shared`).
     pub split_keyboard_rider: bool,
+    /// A game pad's left stick click does the Kahuna Dumpster where the
+    /// controls leave it on a key (on), or nothing (`--no-kahuna-click`).
+    pub kahuna_click: bool,
     /// Dakar mode: the desert rally stages, with their roadbook and
     /// waypoints, listed with the Baja's tracks (`--dakar`).
     pub dakar: bool,
@@ -710,6 +713,7 @@ impl Default for More {
             spawn_markers: false,
             split_screen: false,
             split_keyboard_rider: true,
+            kahuna_click: true,
             dakar: false,
             more_binds: false,
             monster_trucks: false,
@@ -788,6 +792,7 @@ impl More {
             "spawn_markers" => self.spawn_markers = yes,
             "split_screen" => self.split_screen = yes,
             "split_keyboard_rider" => self.split_keyboard_rider = yes,
+            "kahuna_click" => self.kahuna_click = yes,
             "dakar" => self.dakar = yes,
             "more_binds" => self.more_binds = yes,
             "monster_trucks" => self.monster_trucks = yes,
@@ -801,7 +806,7 @@ impl More {
     fn text(&self) -> String {
         let b = |v: bool| if v { "1" } else { "0" };
         format!(
-            "own_skins={}\nall_gear={}\ntrack_filter={}\npad_dead_zone={}\npad_sensitivity={}\npad_smoothing={}\npad_curve={}\ngyro_steer={}\nfps_cap={}\nfxaa={}\nsharpen={}\nriders={}\nleaderboards={}\nleaderboard_url={}\nlobby_downloads={}\nlist_races={}\noriginal_lan={}\nshare_playtime={}\nbuilder_menu={}\nfreshen_sounds={}\ndrive_vehicles={}\nonline_ghosts={}\nwhistle={}\nphoto_mode={}\nbig_head={}\nreplay_editor={}\ncut_content={}\ndemo_tracks={}\nfree_tracks={}\nphysics_studio={}\nphysics={}\nintro_video={}\nmm1_folder={}\nown_ai_riders={}\nspawn_markers={}\nsplit_screen={}\ndakar={}\nmore_binds={}\nmonster_trucks={}\nbike_rivals={}\nmtm2_folder={}\nsplit_keyboard_rider={}\noriginal_res={}\n",
+            "own_skins={}\nall_gear={}\ntrack_filter={}\npad_dead_zone={}\npad_sensitivity={}\npad_smoothing={}\npad_curve={}\ngyro_steer={}\nfps_cap={}\nfxaa={}\nsharpen={}\nriders={}\nleaderboards={}\nleaderboard_url={}\nlobby_downloads={}\nlist_races={}\noriginal_lan={}\nshare_playtime={}\nbuilder_menu={}\nfreshen_sounds={}\ndrive_vehicles={}\nonline_ghosts={}\nwhistle={}\nphoto_mode={}\nbig_head={}\nreplay_editor={}\ncut_content={}\ndemo_tracks={}\nfree_tracks={}\nphysics_studio={}\nphysics={}\nintro_video={}\nmm1_folder={}\nown_ai_riders={}\nspawn_markers={}\nsplit_screen={}\ndakar={}\nmore_binds={}\nmonster_trucks={}\nbike_rivals={}\nmtm2_folder={}\nsplit_keyboard_rider={}\nkahuna_click={}\noriginal_res={}\n",
             b(self.own_skins),
             b(self.all_gear),
             b(self.track_filter),
@@ -844,6 +849,7 @@ impl More {
             b(self.bike_rivals),
             self.mtm2_folder,
             b(self.split_keyboard_rider),
+            b(self.kahuna_click),
             self.original_res,
         )
     }
@@ -878,6 +884,7 @@ impl More {
             (self.spawn_markers, "--spawn-markers"),
             (self.split_screen, "--split-screen"),
             (!self.split_keyboard_rider, "--split-keyboard-shared"),
+            (!self.kahuna_click, "--no-kahuna-click"),
             (self.dakar, "--dakar"),
             (self.more_binds, "--more-binds"),
             (self.monster_trucks, "--monster-trucks"),
@@ -963,6 +970,7 @@ impl More {
             spawn_markers: has("--spawn-markers"),
             split_screen: has("--split-screen"),
             split_keyboard_rider: !has("--split-keyboard-shared"),
+            kahuna_click: !has("--no-kahuna-click"),
             dakar: has("--dakar"),
             more_binds: has("--more-binds"),
             monster_trucks: has("--monster-trucks"),
@@ -1744,6 +1752,7 @@ mod tests {
             spawn_markers: true,
             split_screen: true,
             split_keyboard_rider: false,
+            kahuna_click: false,
             dakar: true,
             more_binds: true,
             monster_trucks: true,
