@@ -139,7 +139,7 @@ pub struct Setup {
     /// each the pad they ride with (by [`crate::pad::Pads::ids`]'s
     /// number) or none for the keyboard. Player 1 is the player's racer,
     /// the others the racers after it, riding `rides`. Empty: one
-    /// player (or the launcher's Split screen extra, as before).
+    /// player.
     pub local: Vec<Option<usize>>,
 }
 
@@ -2066,7 +2066,7 @@ impl Frontend {
     /// then the monster truck games with their add-on and a truck there.
     fn mode_list(&self, event: EventKind) -> Vec<(u32, String)> {
         let mut modes: Vec<(u32, String)> = MODES.iter().filter(|m| m.0 != GHOST || event != EventKind::Stunt).map(|m| (m.0, self.ui.lang(m.1))).collect();
-        if crate::mtm_trucks::on() && !crate::tweaks::more().split_screen && !crate::mtm_trucks::trucks().is_empty() {
+        if crate::mtm_trucks::on() && !crate::mtm_trucks::trucks().is_empty() {
             modes.extend(Game::ALL.map(|g| (g.mode(), g.name().to_string())));
         }
         modes

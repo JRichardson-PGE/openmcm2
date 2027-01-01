@@ -630,14 +630,6 @@ pub struct More {
     /// bike stands and 1 to 9 (or J for the next) puts the bike back on
     /// one, kept for each track ([`spawns`]; `--spawn-markers`).
     pub spawn_markers: bool,
-    /// Split screen: single races are shared out to a player for each
-    /// pad plugged in (and the keyboard), up to four, each with a part of
-    /// the screen (`--split-screen`).
-    pub split_screen: bool,
-    /// Split screen: the keyboard rides a bike of its own (on), or goes
-    /// with the first pad's player, so only pads get riders
-    /// (`--split-keyboard-shared`).
-    pub split_keyboard_rider: bool,
     /// A game pad's left stick click does the Kahuna Dumpster where the
     /// controls leave it on a key (on), or nothing (`--no-kahuna-click`).
     pub kahuna_click: bool,
@@ -711,8 +703,6 @@ impl Default for More {
             mm1_folder: String::new(),
             own_ai_riders: false,
             spawn_markers: false,
-            split_screen: false,
-            split_keyboard_rider: true,
             kahuna_click: true,
             dakar: false,
             more_binds: false,
@@ -790,8 +780,9 @@ impl More {
             "mm1_folder" => self.mm1_folder = v.trim().to_string(),
             "own_ai_riders" => self.own_ai_riders = yes,
             "spawn_markers" => self.spawn_markers = yes,
-            "split_screen" => self.split_screen = yes,
-            "split_keyboard_rider" => self.split_keyboard_rider = yes,
+            // The old split screen switches: split screen starts from the
+            // game's Multiplayer menu now.
+            "split_screen" | "split_keyboard_rider" => {}
             "kahuna_click" => self.kahuna_click = yes,
             "dakar" => self.dakar = yes,
             "more_binds" => self.more_binds = yes,
@@ -806,7 +797,7 @@ impl More {
     fn text(&self) -> String {
         let b = |v: bool| if v { "1" } else { "0" };
         format!(
-            "own_skins={}\nall_gear={}\ntrack_filter={}\npad_dead_zone={}\npad_sensitivity={}\npad_smoothing={}\npad_curve={}\ngyro_steer={}\nfps_cap={}\nfxaa={}\nsharpen={}\nriders={}\nleaderboards={}\nleaderboard_url={}\nlobby_downloads={}\nlist_races={}\noriginal_lan={}\nshare_playtime={}\nbuilder_menu={}\nfreshen_sounds={}\ndrive_vehicles={}\nonline_ghosts={}\nwhistle={}\nphoto_mode={}\nbig_head={}\nreplay_editor={}\ncut_content={}\ndemo_tracks={}\nfree_tracks={}\nphysics_studio={}\nphysics={}\nintro_video={}\nmm1_folder={}\nown_ai_riders={}\nspawn_markers={}\nsplit_screen={}\ndakar={}\nmore_binds={}\nmonster_trucks={}\nbike_rivals={}\nmtm2_folder={}\nsplit_keyboard_rider={}\nkahuna_click={}\noriginal_res={}\n",
+            "own_skins={}\nall_gear={}\ntrack_filter={}\npad_dead_zone={}\npad_sensitivity={}\npad_smoothing={}\npad_curve={}\ngyro_steer={}\nfps_cap={}\nfxaa={}\nsharpen={}\nriders={}\nleaderboards={}\nleaderboard_url={}\nlobby_downloads={}\nlist_races={}\noriginal_lan={}\nshare_playtime={}\nbuilder_menu={}\nfreshen_sounds={}\ndrive_vehicles={}\nonline_ghosts={}\nwhistle={}\nphoto_mode={}\nbig_head={}\nreplay_editor={}\ncut_content={}\ndemo_tracks={}\nfree_tracks={}\nphysics_studio={}\nphysics={}\nintro_video={}\nmm1_folder={}\nown_ai_riders={}\nspawn_markers={}\ndakar={}\nmore_binds={}\nmonster_trucks={}\nbike_rivals={}\nmtm2_folder={}\nkahuna_click={}\noriginal_res={}\n",
             b(self.own_skins),
             b(self.all_gear),
             b(self.track_filter),
@@ -842,13 +833,11 @@ impl More {
             self.mm1_folder,
             b(self.own_ai_riders),
             b(self.spawn_markers),
-            b(self.split_screen),
             b(self.dakar),
             b(self.more_binds),
             b(self.monster_trucks),
             b(self.bike_rivals),
             self.mtm2_folder,
-            b(self.split_keyboard_rider),
             b(self.kahuna_click),
             self.original_res,
         )
@@ -882,8 +871,6 @@ impl More {
             (self.free_tracks, "--free-tracks"),
             (self.own_ai_riders, "--own-ai-riders"),
             (self.spawn_markers, "--spawn-markers"),
-            (self.split_screen, "--split-screen"),
-            (!self.split_keyboard_rider, "--split-keyboard-shared"),
             (!self.kahuna_click, "--no-kahuna-click"),
             (self.dakar, "--dakar"),
             (self.more_binds, "--more-binds"),
@@ -968,8 +955,6 @@ impl More {
             free_tracks: has("--free-tracks"),
             own_ai_riders: has("--own-ai-riders"),
             spawn_markers: has("--spawn-markers"),
-            split_screen: has("--split-screen"),
-            split_keyboard_rider: !has("--split-keyboard-shared"),
             kahuna_click: !has("--no-kahuna-click"),
             dakar: has("--dakar"),
             more_binds: has("--more-binds"),
@@ -1750,8 +1735,6 @@ mod tests {
             mm1_folder: "/games/Motocross Madness".into(),
             own_ai_riders: true,
             spawn_markers: true,
-            split_screen: true,
-            split_keyboard_rider: false,
             kahuna_click: false,
             dakar: true,
             more_binds: true,
