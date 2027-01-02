@@ -157,6 +157,7 @@ mod tests {
     /// colour comes out as it went in, and all of the picture is covered.
     #[test]
     fn stretches_a_colour_as_it_is() {
+        let _turn = crate::gpu_turn();
         let Ok((_, device, queue)) = pollster::block_on(crate::gpu(None)) else {
             eprintln!("no graphics card here: not checked");
             return;
