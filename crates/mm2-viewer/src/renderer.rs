@@ -49,6 +49,12 @@ pub(crate) struct Globals {
 
 /// The ground's blocks are this many cells a side.
 const BLOCK: u32 = 32;
+/// Ground with more samples a side than this has its blocks in fewer
+/// triangles too, a corner every `COARSE_STEP` cells, for those farther off
+/// than `COARSE_PAST`, ft.
+const COARSE_FROM: usize = 2400;
+const COARSE_STEP: u32 = 4;
+const COARSE_PAST: f32 = 1500.0;
 /// The shadow's mask, as 0x4defa0 makes it: 128 texels a side.
 const SHADOW_SIZE: u32 = 128;
 /// Half the side of the square the shadow's camera sees round the bike
@@ -153,6 +159,11 @@ pub struct TerrainRenderer {
     indices: wgpu::Buffer,
     /// The ground's blocks: their bounds (drawing coordinates) and indices.
     blocks: Vec<(Vec3, Vec3, std::ops::Range<u32>)>,
+    /// Each block again in fewer triangles ([`coarse_block`]), drawn for
+    /// those farther off than `coarse_past`, ft: only on a track that is
+    /// seen right across. Empty on the usual smaller ground.
+    coarse: Vec<std::ops::Range<u32>>,
+    coarse_past: f32,
     /// The ground's heights, to tell what a hill hides (crate::cull).
     heightfield: crate::cull::Heightfield,
     /// The runs of indices in view this frame.
@@ -391,6 +402,17 @@ impl TerrainRenderer {
                     Vec3::new(far * s, high * s, -(bz as f32) * s),
                     start..indices.len() as u32,
                 ));
+            }
+        }
+        let mut coarse = Vec::new();
+        if n > COARSE_FROM {
+            for bz in (0..cells).step_by(BLOCK as usize) {
+                for bx in (0..cells).step_by(BLOCK as usize) {
+                    let start = indices.len() as u32;
+                    let (w, h) = (BLOCK.min(cells - bx), BLOCK.min(cells - bz));
+                    coarse_block(w, h, |x, z| (bz + z) * n as u32 + bx + x, &mut indices);
+                    coarse.push(start..indices.len() as u32);
+                }
             }
         }
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -739,6 +761,8 @@ impl TerrainRenderer {
             vertices,
             indices,
             blocks,
+            coarse,
+            coarse_past: f32::INFINITY,
             heightfield: crate::cull::Heightfield::new(&terrain.heights, n, terrain.scale),
             runs: Vec::new(),
             nearest: Vec::new(),
@@ -908,8 +932,11 @@ impl TerrainRenderer {
     /// made at 0x4e2d70 with 768, 256 and 128 ft): the far plane is
     /// `256 + 512 × (visibility − (9 − quality) / 10)`, at least 256, and
     /// the fog starts `1 − haziness` of the way from 128 ft out to it.
-    pub fn set_visibility(&mut self, quality: u32, visibility: f32, haziness: f32) {
-        self.fog_range = fog_range(quality, visibility, haziness);
+    /// A scene that names its own `reach` (`[Fog] ViewDistance`) has both
+    /// stretched to it.
+    pub fn set_visibility(&mut self, quality: u32, visibility: f32, haziness: f32, reach: Option<f32>) {
+        self.fog_range = fog_range(quality, visibility, haziness, reach);
+        self.coarse_past = reach.map_or(f32::INFINITY, |_| COARSE_PAST);
     }
 
     /// The Ecosystem detail, 0 to 9: how near the trees turn to their
@@ -1299,7 +1326,7 @@ impl TerrainRenderer {
         // and the view reaching on till it has all but hidden the land.
         let haze = (showing.is_some_and(|e| e.distance) && self.fog_range != NO_FOG).then(|| {
             let span = (end - start).max(1.0);
-            let far = (start + 7.0 * span).clamp(end, 20_000.0);
+            let far = (start + 7.0 * span).clamp(end, (1.5 * end).max(20_000.0));
             // Enhanced+: the haze begins nearer and is thicker, so the air
             // between the rider and the hills shows (the far plane stays).
             if showing.is_some_and(|e| e.nextgen) {
@@ -1480,7 +1507,14 @@ impl TerrainRenderer {
                     }
                     shown
                 })
-                .map(|(_, b)| (eye.clamp(b.0, b.1).distance_squared(eye), b.2.clone(), under(b.0, b.1))),
+                .map(|(i, b)| {
+                    let far = eye.clamp(b.0, b.1).distance_squared(eye);
+                    let run = match self.coarse.get(i) {
+                        Some(c) if far > self.coarse_past * self.coarse_past => c,
+                        _ => &b.2,
+                    };
+                    (far, run.clone(), under(b.0, b.1))
+                }),
         );
         self.nearest.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.start.cmp(&b.1.start)));
         crate::cull::runs(self.nearest.iter().map(|(_, r, _)| r.clone()), &mut self.runs);
@@ -2522,11 +2556,55 @@ pub fn array_layers(layers: u32, width: u32, height: u32) -> u32 {
 
 /// Converts game coordinates (left-handed, +z north) to the viewer's
 /// right-handed world by flipping z, so the world is not mirrored.
+/// A block of ground `w` by `h` cells in fewer triangles: squares of
+/// `COARSE_STEP` cells, but every sample kept along its edges, so it meets
+/// its neighbours without a gap whichever way they are drawn. `at` gives a
+/// sample's index. Wound as the full blocks are.
+fn coarse_block(w: u32, h: u32, at: impl Fn(u32, u32) -> u32, indices: &mut Vec<u32>) {
+    for z in (0..h).step_by(COARSE_STEP as usize) {
+        for x in (0..w).step_by(COARSE_STEP as usize) {
+            let (x1, z1) = ((x + COARSE_STEP).min(w), (z + COARSE_STEP).min(h));
+            // Round the square, down the left side first, with the samples
+            // between its corners where it lies on the block's edge.
+            let mut ring = vec![(x, z)];
+            if x == 0 {
+                ring.extend((z + 1..z1).map(|z| (x, z)));
+            }
+            ring.push((x, z1));
+            if z1 == h {
+                ring.extend((x + 1..x1).map(|x| (x, z1)));
+            }
+            ring.push((x1, z1));
+            if x1 == w {
+                ring.extend((z + 1..z1).rev().map(|z| (x1, z)));
+            }
+            ring.push((x1, z));
+            if z == 0 {
+                ring.extend((x + 1..x1).rev().map(|x| (x, z)));
+            }
+            // A fan from the middle where there is one, else from a corner.
+            let (middle, from, to) = if x1 - x > 1 && z1 - z > 1 && ring.len() > 4 {
+                ((x + (x1 - x) / 2, z + (z1 - z) / 2), 0, ring.len())
+            } else {
+                (ring[0], 1, ring.len() - 1)
+            };
+            for i in from..to {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                // Three along one line cover nothing.
+                let wide = (a.0 as i64 - middle.0 as i64) * (b.1 as i64 - middle.1 as i64) != (b.0 as i64 - middle.0 as i64) * (a.1 as i64 - middle.1 as i64);
+                if wide {
+                    indices.extend([middle, a, b].map(|(x, z)| at(x, z)));
+                }
+            }
+        }
+    }
+}
+
 /// No fog: the camera's own far plane (0x42f800's 100000).
 const NO_FOG: (f32, f32) = (100_000.0, 100_000.0);
 
 /// The fog's start and end, ft, as [`TerrainRenderer::set_visibility`].
-pub fn fog_range(quality: u32, visibility: f32, haziness: f32) -> (f32, f32) {
+pub fn fog_range(quality: u32, visibility: f32, haziness: f32, reach: Option<f32>) -> (f32, f32) {
     const FAR: f32 = 768.0;
     const NEAR: f32 = 256.0;
     const CLEAR: f32 = 128.0;
@@ -2536,7 +2614,8 @@ pub fn fog_range(quality: u32, visibility: f32, haziness: f32) -> (f32, f32) {
     }
     let end = (FAR - NEAR) * (visibility - cut) + NEAR;
     let start = (1.0 - haziness) * (end - CLEAR);
-    (start, end)
+    let stretch = reach.map_or(1.0, |r| r / FAR);
+    (start * stretch, end * stretch)
 }
 
 /// How high a stadium's lamps hang at least, ft, to be its floodlights.
@@ -2639,5 +2718,49 @@ mod fit_tests {
         let top = &out[1].levels[0];
         assert_eq!(top[(0 * 16 + 8) * 4], 5);
         assert_eq!(top[(8 * 16 + 0) * 4], 6);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A coarse block covers its ground once, all wound one way, and has
+    /// every sample of its edges, whatever its size.
+    #[test]
+    fn a_coarse_block_covers_its_ground_and_keeps_its_edges() {
+        for (w, h) in [(32, 32), (32, 7), (5, 32), (1, 1), (4, 4)] {
+            let mut indices = Vec::new();
+            coarse_block(w, h, |x, z| z * 100 + x, &mut indices);
+            let at = |i: u32| ((i % 100) as i64, (i / 100) as i64);
+            let mut twice = 0;
+            let mut sides = std::collections::HashSet::new();
+            for t in indices.chunks(3) {
+                let [a, b, c] = [at(t[0]), at(t[1]), at(t[2])];
+                let area = (b.1 - a.1) * (c.0 - a.0) - (b.0 - a.0) * (c.1 - a.1);
+                assert!(area > 0, "{w}x{h}: {a:?} {b:?} {c:?}");
+                twice += area;
+                sides.extend([(a, b), (b, c), (c, a)]);
+            }
+            assert_eq!(twice, 2 * (w * h) as i64, "{w}x{h}");
+            // Each side has its neighbour the other way round, but the
+            // block's own edges, which are all one cell long.
+            for &(a, b) in &sides {
+                if !sides.contains(&(b, a)) {
+                    assert_eq!((a.0 - b.0).abs() + (a.1 - b.1).abs(), 1, "{w}x{h}: {a:?} {b:?}");
+                }
+            }
+        }
+        let mut full = Vec::new();
+        coarse_block(32, 32, |x, z| z * 33 + x, &mut full);
+        assert!(full.len() / 3 < 2048 / 7, "{}", full.len() / 3);
+    }
+
+    #[test]
+    fn a_scene_may_name_how_far_it_is_seen() {
+        assert_eq!(fog_range(9, 1.0, 0.5, None), (320.0, 768.0));
+        assert_eq!(fog_range(9, 1.0, 0.5, Some(7680.0)), (3200.0, 7680.0));
+        // The Visibility slider still brings it in.
+        assert!(fog_range(0, 1.0, 0.5, Some(7680.0)).1 < 7680.0 / 2.0);
     }
 }
