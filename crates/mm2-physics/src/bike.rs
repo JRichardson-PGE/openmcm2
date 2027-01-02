@@ -2725,7 +2725,8 @@ impl Bike {
             return 1.0;
         }
         let share = ((off - FLIP_FROM) / (FLIP_FULL - FLIP_FROM)).clamp(0.0, 1.0);
-        1.0 + (FLIP_BOOST - 1.0) * share
+        // Never slower than the game's own lean.
+        1.0 + (FLIP_BOOST * self.tune.flip_speed - 1.0).max(0.0) * share
     }
 
     /// The roll the air rights: upside down in a flip that is how far the
@@ -3368,6 +3369,12 @@ mod tests {
         }
         let (look, up) = at(70.0);
         assert!(bike.flip_boost(-1.0, look, up) > 4.0);
+        // The Physics Studio's Flip speed, never under the game's lean.
+        for (speed, boost) in [(2.0, 2.0 * FLIP_BOOST), (0.5, 0.5 * FLIP_BOOST), (0.0, 1.0)] {
+            bike.tune.flip_speed = speed;
+            assert!((bike.flip_boost(-1.0, look, up) - boost).abs() < 1e-4, "{speed}");
+        }
+        bike.tune.flip_speed = 1.0;
         // Once over, it keeps its speed coming round, until near level.
         for (deg, fast) in [(100.0, true), (180.0, true), (-70.0, true), (-19.0, false), (-50.0, false)] {
             let (look, up) = at(deg);
