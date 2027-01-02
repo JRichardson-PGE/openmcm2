@@ -83,6 +83,12 @@ fn sun_visible(world: vec3<f32>, n: vec3<f32>, dist: f32, lift: f32) -> f32 {
     return min(mix(seen, 1.0, fade), far);
 }
 
+// One sample of the height the far hills hide, 0 to 1 of the land's.
+fn far_height(at: vec2<i32>, side: vec2<i32>) -> f32 {
+    let m = textureLoad(sky_map, clamp(at, vec2<i32>(0), side), 0);
+    return m.b + m.a / 255.0;
+}
+
 // How much of the sun the far hills leave `world` (skylight.rs
 // shade_hills): 1 all. Their map holds, for each of the land's samples,
 // the height below which hills further off than the shadow maps look
@@ -96,8 +102,15 @@ fn far_sun(world: vec3<f32>) -> f32 {
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
         return 1.0;
     }
-    let m = textureSampleLevel(sky_map, flood_sampler, uv, 0.0);
-    let hidden = enh.sky_height.x + m.b * enh.sky_height.y;
+    // The height is in two bytes, which are joined before they are blended:
+    // a sampler blends each alone, too coarsely to join after.
+    let side = vec2<i32>(textureDimensions(sky_map)) - 1;
+    let p = uv * vec2<f32>(side + 1) - 0.5;
+    let c = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    let top = mix(far_height(c, side), far_height(c + vec2<i32>(1, 0), side), f.x);
+    let below = mix(far_height(c + vec2<i32>(0, 1), side), far_height(c + vec2<i32>(1, 1), side), f.x);
+    let hidden = enh.sky_height.x + mix(top, below, f.y) * enh.sky_height.y;
     let lit = 1.0 - smoothstep(1.5, 9.0, hidden - world.y);
     return mix(1.0, lit, enh.extra.y);
 }

@@ -191,6 +191,10 @@ pub struct Scene {
     /// when missing or out of range, which every shipped scene leaves them).
     pub fog_visibility: f32,
     pub fog_haziness: f32,
+    /// `[Fog] ViewDistance`, ft: how far the fog lies at full Visibility,
+    /// instead of the game's 768 ft. This port's own key, for big tracks
+    /// with something far off to look at; the game ignores it.
+    pub view_distance: Option<f32>,
     /// The sky box in `RES/SKIES.RES` (`[Environment] CubeFile`).
     pub cube_file: Option<String>,
     /// `[Environment] DetailTextureMapName`, laid over the terrain (the
@@ -529,6 +533,7 @@ impl Scene {
             fog_color: ini.section("Fog").and_then(|s| s.vec3("ColorRGB")),
             fog_visibility: fog_number("Visibility", 1.0),
             fog_haziness: fog_number("Haziness", 0.5),
+            view_distance: fog_value("ViewDistance").filter(|v| (768.0..=40_000.0).contains(v)),
             cube_file: env
                 .get("CubeFile")
                 .map(|f| f.trim().to_string())
@@ -616,6 +621,18 @@ Position=1,2,3
         assert_eq!(scene.models.len(), 1);
         assert_eq!(scene.models[0].model, "HayBale.slt");
         assert_eq!(scene.models[0].up, [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_far_view_is_read_from_the_fog() {
+        let seen = |line: &str| {
+            let text = format!("[SceneInfo]\nSceneName=A\n[Environment]\nTerrainFile=a.trn\n[Fog]\nVisibility=1\n{line}\n");
+            Scene::parse(text.as_bytes()).unwrap().view_distance
+        };
+        assert_eq!(seen("ViewDistance=14000"), Some(14_000.0));
+        for none in ["", "ViewDistance=-5", "ViewDistance=far", "ViewDistance=NaN"] {
+            assert_eq!(seen(none), None, "{none}");
+        }
     }
 
     #[test]

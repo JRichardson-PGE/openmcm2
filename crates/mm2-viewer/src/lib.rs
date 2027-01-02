@@ -1581,7 +1581,7 @@ pub struct Track {
     fog: Option<[f32; 3]>,
     /// The scene's fog Visibility and Haziness, when it has fog: only a
     /// scene with a sky box does (0x4e2d70).
-    haze: Option<(f32, f32)>,
+    haze: Option<(f32, f32, Option<f32>)>,
     /// The way the scene's directional light travels, which the player's
     /// shadow falls along.
     sun: Vec3,
@@ -3102,7 +3102,7 @@ async fn load_track_steps(
     let haze = scene
         .as_ref()
         .filter(|s| s.cube_file.is_some())
-        .map(|s| (s.fog_visibility, s.fog_haziness));
+        .map(|s| (s.fog_visibility, s.fog_haziness, s.view_distance));
     let detail = res.as_deref().and_then(|r| detail_texture(r, scene.as_ref()));
     let particle_sheet = res.as_deref().and_then(|r| {
         let name = scene.as_ref().and_then(|s| s.particle_texture.as_deref());
@@ -3320,7 +3320,7 @@ async fn load_track_steps(
                 match read_archive(&res.join("ECO.RES")) {
                     Ok(bytes) => {
                         let (mut placed, mut solid, mut far) =
-                            eco::place(&eco, &rs2::Archive::parse(&bytes)?, &terrain);
+                            eco::place(&eco, &rs2::Archive::parse(&bytes)?, &archive, &terrain);
                         // Random gates take out the trees within 150 ft
                         // of each gate (0x460c50).
                         if random_course {
@@ -5215,8 +5215,8 @@ fn track_renderer(track: &Track, device: &wgpu::Device, queue: &wgpu::Queue, for
     if let Some(fog) = track.fog {
         renderer.set_fog(fog);
     }
-    if let Some((visibility, haziness)) = track.haze {
-        renderer.set_visibility(profile::GraphicsOptions::default().terrain, visibility, haziness);
+    if let Some((visibility, haziness, reach)) = track.haze {
+        renderer.set_visibility(profile::GraphicsOptions::default().terrain, visibility, haziness, reach);
     }
     if let Some(sheet) = &track.particle_sheet {
         renderer.set_dirt(device, queue, sheet, format);
@@ -6588,8 +6588,8 @@ impl App {
         if let Some(fog) = track.fog {
             renderer.set_fog(fog);
         }
-        if let Some((visibility, haziness)) = track.haze {
-            renderer.set_visibility(quality, visibility, haziness);
+        if let Some((visibility, haziness, reach)) = track.haze {
+            renderer.set_visibility(quality, visibility, haziness, reach);
         }
         renderer.set_ecosystem(ecosystem);
         if let Some(sheet) = &track.particle_sheet {
@@ -7868,8 +7868,8 @@ impl App {
             eprintln!("could not save the profile: {e}");
         }
         if let (Some(state), Some(track)) = (&mut self.state, &self.track) {
-            if let (Some(renderer), Some((visibility, haziness))) = (&mut state.renderer, track.haze) {
-                renderer.set_visibility(q, visibility, haziness);
+            if let (Some(renderer), Some((visibility, haziness, reach))) = (&mut state.renderer, track.haze) {
+                renderer.set_visibility(q, visibility, haziness, reach);
             }
             if let Some(renderer) = &mut state.renderer {
                 renderer.set_ecosystem(q);
