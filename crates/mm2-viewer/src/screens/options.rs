@@ -601,7 +601,7 @@ const PHYSICS_DOWN: i32 = 30;
 const PHYSICS_PER_COLUMN: usize = 6;
 /// Its preset row and on switch.
 const PHYSICS_PRESET_Y: i32 = 250;
-const PHYSICS_ON: [i32; 4] = [366, 228, 240, 20];
+const PHYSICS_ON: [i32; 4] = [366, 250, 240, 20];
 const PHYSICS_ABOUT: &str =
     "Change your bike's physics. Each knob is a % of the original game's. Only your bike, never online; laps and records don't count while anything is changed. The launcher has the same settings and can paste a share code.";
 const PHYSICS_ON_ABOUT: &str =
@@ -1889,7 +1889,7 @@ impl Options {
                 Some(p) => format!("{} {}: {}", PHYSICS_PRESET_ABOUT, p.name, p.about),
                 None => PHYSICS_PRESET_ABOUT.to_string(),
             },
-            Some(i) => format!("{} 100% is the original game.", mm2_settings::physics::KNOBS[i].about),
+            Some(i) => mm2_settings::physics::KNOBS[i].hover(),
             None => PHYSICS_ABOUT.to_string(),
         };
         d.set_text("PhyAbout", &about);
@@ -2193,7 +2193,7 @@ mod tests {
         assert_eq!(physics_control("PhyMore3"), Some((1, 3)));
         assert_eq!(physics_control("PhyLess10"), Some((-1, 10)));
         assert_eq!(physics_control("PhyBoxP"), Some((0, usize::MAX)));
-        assert_eq!(physics_control("PhyMore11"), None);
+        assert_eq!(physics_control("PhyMore12"), None);
         assert_eq!(physics_control("DifMore21"), None);
         let mut s = Setup::ORIGINAL;
         step_physics(&mut s, 0, -1);

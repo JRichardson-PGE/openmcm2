@@ -2316,7 +2316,7 @@ impl Launcher {
         look::card(ui, icon::ICON_SPORTS_MOTORSPORTS, "Riding", |ui| {
             tile(ui, &mut s.quick_get_up, "Quick get-up", "After a crash, G or a pad's Back puts you straight back on the bike. Not in network races. Laps don't go on the leaderboards while it's on.");
             tile(ui, &mut s.forgiving_landings, "Forgiving landings", "Fewer crashes from landing a little crooked. The original game is strict. Laps don't go on the leaderboards while it's on.");
-            tile(ui, &mut s.enable_flips, "Enable flips", "Lean too far forward or back in the air and the rider stays on. Keep leaning and the bike speeds up and flips right over, so you can land front flips and backflips. Landing upside down or on your head is still a crash. It's for every split screen player too. Laps don't go on the leaderboards while it's on.");
+            tile(ui, &mut s.enable_flips, "Enable flips", "Lean too far forward or back in the air and the rider stays on. Keep leaning and the bike speeds up and flips right over, so you can land front flips and backflips. Physics Studio's Flip speed sets how fast. Landing upside down or on your head is still a crash. It's for every split screen player too. Laps don't go on the leaderboards while it's on.");
             slider(ui, "Air steering", "How much steering in the air bends your flight. 0% is the original game. Laps go on the leaderboards only at 0%.", &mut s.air_steer, 0..=mm2_settings::AIR_MOST, 10.0, "%");
             slider(ui, "Air braking", "How much braking in the air shortens your flight. 0% is the original game. Laps go on the leaderboards only at 0%.", &mut s.air_brake, 0..=mm2_settings::AIR_MOST, 10.0, "%");
             tile(ui, &mut s.clean_starts, "Cleaner starts", "The computer riders keep their order across the gate off the start, so fewer pile into each other.");
@@ -2408,7 +2408,7 @@ impl Launcher {
                 for (k, v) in KNOBS.iter().zip(m.physics.0.iter_mut()) {
                     ui.horizontal(|ui| {
                         look::row_name(ui, k.label);
-                        let about = format!("{} 100% is the original game.", k.about);
+                        let about = k.hover();
                         ui.add(egui::Slider::new(v, k.min..=k.max).step_by(mm2_settings::physics::STEP as f64).suffix("%")).on_hover_text(&about);
                         look::info(ui, &about);
                     });

@@ -45,7 +45,9 @@ pub fn allow(yes: bool) {
 /// The setup the player's bike rides with in the race being made.
 pub fn setup() -> Setup {
     match current() {
-        (true, setup) if ALLOWED.load(Ordering::Relaxed) => setup,
+        (true, setup) if ALLOWED.load(Ordering::Relaxed) => {
+            if crate::tweaks::get().enable_flips { setup } else { setup.without_flips() }
+        }
         _ => Setup::ORIGINAL,
     }
 }

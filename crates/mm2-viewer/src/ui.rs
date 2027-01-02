@@ -3073,6 +3073,7 @@ mod tests {
     /// minutes). Needs a GPU (or a software one); skipped without.
     #[test]
     fn a_long_race_clock_keeps_the_texture_count_flat() {
+        let _turn = crate::gpu_turn();
         let Ok((_, device, queue)) = pollster::block_on(crate::gpu(None)) else {
             eprintln!("no GPU: skipped");
             return;

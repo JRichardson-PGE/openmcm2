@@ -4929,6 +4929,15 @@ fn decode_archive(path: &Path) -> Result<Vec<u8>, BoxError> {
     }
 }
 
+/// Held by each test that draws on a graphics card, so only one has a
+/// device at a time: on the Windows test machines' software card, two at
+/// once at times crashed the whole run (an access violation in the driver).
+#[cfg(test)]
+pub(crate) fn gpu_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 async fn gpu(
     compatible_surface: Option<&wgpu::Surface<'_>>,
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), BoxError> {

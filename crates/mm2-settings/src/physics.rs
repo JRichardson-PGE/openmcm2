@@ -27,7 +27,7 @@ pub struct Knob {
 
 /// The knobs, in the order of a code's bytes (and of
 /// `mm2_physics::Tune`'s fields).
-pub const KNOBS: [Knob; 11] = [
+pub const KNOBS: [Knob; 12] = [
     Knob { key: "gravity", label: "Gravity", about: "How hard bike and rider are pulled down. Lower flies further and lands softer.", min: 20, max: 200 },
     Knob { key: "power", label: "Engine power", about: "How hard the engine pulls.", min: 25, max: 300 },
     Knob { key: "weight", label: "Weight", about: "How heavy bike and rider are. Heavier is slower to speed up, turn and stop.", min: 50, max: 200 },
@@ -39,11 +39,24 @@ pub const KNOBS: [Knob; 11] = [
     Knob { key: "flip", label: "Air flip", about: "How fast leaning forward and back turns the bike over in the air.", min: 0, max: 300 },
     Knob { key: "twist", label: "Air turn", about: "How fast steering turns the bike in the air.", min: 0, max: 300 },
     Knob { key: "toughness", label: "Toughness", about: "How big a hit you take before you crash.", min: 50, max: 500 },
+    Knob { key: "flip_speed", label: "Flip speed", about: "With Enable flips on, how fast a held lean takes the bike over once it is well tipped. Does nothing with Enable flips off.", min: 25, max: 300 },
 ];
+
+/// The knobs a code had before Flip speed: one without it is still made
+/// and read at this length, so the codes already shared keep working.
+const FIRST_KNOBS: usize = 11;
+
+impl Knob {
+    /// What it does and what 100% is, for a hover.
+    pub fn hover(&self) -> String {
+        let whole = if self.key == "flip_speed" { "100% is the speed Enable flips comes with." } else { "100% is the original game." };
+        format!("{} {whole}", self.about)
+    }
+}
 
 /// A setup: each knob, %, 100 the original.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Setup(pub [u32; 11]);
+pub struct Setup(pub [u32; 12]);
 
 impl Default for Setup {
     fn default() -> Self {
@@ -59,7 +72,7 @@ pub struct Preset {
 }
 
 const fn with(changes: &[(usize, u32)]) -> Setup {
-    let mut v = [100; 11];
+    let mut v = [100; 12];
     let mut i = 0;
     while i < changes.len() {
         v[changes[i].0] = changes[i].1;
@@ -80,6 +93,7 @@ const DAMPING: usize = 7;
 const FLIP: usize = 8;
 const TWIST: usize = 9;
 const TOUGHNESS: usize = 10;
+const FLIP_SPEED: usize = 11;
 
 pub const PRESETS: [Preset; 10] = [
     Preset { name: "Original", about: "The original game's physics.", setup: Setup::ORIGINAL },
@@ -95,7 +109,7 @@ pub const PRESETS: [Preset; 10] = [
 ];
 
 impl Setup {
-    pub const ORIGINAL: Setup = Setup([100; 11]);
+    pub const ORIGINAL: Setup = Setup([100; 12]);
 
     pub fn is_original(&self) -> bool {
         *self == Setup::ORIGINAL
@@ -111,8 +125,15 @@ impl Setup {
     }
 
     /// Each knob as a factor, 1.0 the original.
-    pub fn factors(&self) -> [f32; 11] {
+    pub fn factors(&self) -> [f32; 12] {
         self.0.map(|v| v as f32 / 100.0)
+    }
+
+    /// This setup as it rides with Enable flips off, when Flip speed does
+    /// nothing and so changes nothing.
+    pub fn without_flips(mut self) -> Setup {
+        self.0[FLIP_SPEED] = 100;
+        self
     }
 
     /// The preset this is, if it is one.
@@ -122,17 +143,20 @@ impl Setup {
 
     /// The share code.
     pub fn code(&self) -> String {
-        let bytes: Vec<u8> = self.clamped().0.iter().map(|v| (v / STEP) as u8).collect();
+        let mut bytes: Vec<u8> = self.clamped().0.iter().map(|v| (v / STEP) as u8).collect();
+        if self.0[FLIP_SPEED] == 100 {
+            bytes.truncate(FIRST_KNOBS);
+        }
         code::encode(KIND, &bytes)
     }
 
     /// From a share code, if it is a physics one and reads.
     pub fn from_code(text: &str) -> Option<Setup> {
         let bytes = code::decode_kind(text, KIND)?;
-        if bytes.len() != KNOBS.len() {
+        if bytes.len() != KNOBS.len() && bytes.len() != FIRST_KNOBS {
             return None;
         }
-        let mut v = [100; 11];
+        let mut v = [100; 12];
         for (x, b) in v.iter_mut().zip(bytes) {
             *x = b as u32 * STEP;
         }
@@ -184,6 +208,17 @@ mod tests {
     }
 
     #[test]
+    fn flip_speed_goes_round_in_a_longer_code() {
+        let mut s = PRESETS[4].setup;
+        s.0[FLIP_SPEED] = 150;
+        // web/settings.js makes this same code.
+        assert_eq!(s.code(), "PHYS-047H-850M-2GA1-8518-50S1-WSG");
+        assert_eq!(Setup::from_code(&s.code()), Some(s));
+        assert_eq!(s.without_flips(), PRESETS[4].setup);
+        assert!(s.code().len() > PRESETS[4].setup.code().len());
+    }
+
+    #[test]
     fn presets_are_in_range_and_distinct() {
         for (i, p) in PRESETS.iter().enumerate() {
             assert_eq!(p.setup.clamped(), p.setup, "{}", p.name);
@@ -211,7 +246,7 @@ mod tests {
 
     #[test]
     fn clamps_and_steps() {
-        let s = Setup([0, 999, 101, 103, 100, 100, 100, 100, 100, 100, 100]).clamped();
+        let s = Setup([0, 999, 101, 103, 100, 100, 100, 100, 100, 100, 100, 100]).clamped();
         assert_eq!(&s.0[..4], &[20, 300, 100, 105]);
         assert_eq!(PRESETS[2].setup.summary(), "Gravity 20%, Air drag 50%, Toughness 300%");
     }

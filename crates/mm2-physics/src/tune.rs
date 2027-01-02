@@ -31,6 +31,9 @@ pub struct Tune {
     pub twist: f32,
     /// How big a hit the rider takes before crashing.
     pub toughness: f32,
+    /// How fast a flip goes round ([`crate::Bike::flips`]): a factor on
+    /// the fork's own number, not the original's.
+    pub flip_speed: f32,
 }
 
 impl Tune {
@@ -47,6 +50,7 @@ impl Tune {
         flip: 1.0,
         twist: 1.0,
         toughness: 1.0,
+        flip_speed: 1.0,
     };
 
     /// Whether this is the original's physics.
@@ -54,8 +58,8 @@ impl Tune {
         *self == Tune::ORIGINAL
     }
 
-    /// From the eleven factors in the order of the fields.
-    pub fn from_factors(f: [f32; 11]) -> Tune {
+    /// From the twelve factors in the order of the fields.
+    pub fn from_factors(f: [f32; 12]) -> Tune {
         Tune {
             gravity: f[0],
             power: f[1],
@@ -68,6 +72,7 @@ impl Tune {
             flip: f[8],
             twist: f[9],
             toughness: f[10],
+            flip_speed: f[11],
         }
     }
 }
@@ -89,6 +94,6 @@ mod tests {
             assert_eq!((x * 1.0).to_bits(), x.to_bits());
         }
         assert!(Tune::default().is_original());
-        assert!(Tune::from_factors([1.0; 11]).is_original());
+        assert!(Tune::from_factors([1.0; 12]).is_original());
     }
 }

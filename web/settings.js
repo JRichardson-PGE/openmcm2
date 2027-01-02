@@ -115,7 +115,7 @@ export const EXTRAS = [
     { key: "air_brake", flag: "air-brake", label: "Air braking", about: "How much braking in the air shortens your flight. 0% is the original game. Laps go on the leaderboards only at 0%.", range: [0, 200, 10, "%"], off: 0 },
     { key: "clean_starts", flag: "clean-starts", label: "Cleaner starts", about: "The computer riders keep their order across the gate off the start, so fewer pile into each other." },
     { key: "forgiving_landings", flag: "forgiving-landings", label: "Forgiving landings", about: "Fewer crashes from landing a little crooked. The original game is strict. Laps don't go on the leaderboards while it's on." },
-    { key: "enable_flips", flag: "enable-flips", label: "Enable flips", about: "Lean too far forward or back in the air and the rider stays on. Keep leaning and the bike speeds up and flips right over, so you can land front flips and backflips. Landing upside down or on your head is still a crash. Laps don't go on the leaderboards while it's on." },
+    { key: "enable_flips", flag: "enable-flips", label: "Enable flips", about: "Lean too far forward or back in the air and the rider stays on. Keep leaning and the bike speeds up and flips right over, so you can land front flips and backflips. Physics Studio's Flip speed sets how fast. Landing upside down or on your head is still a crash. Laps don't go on the leaderboards while it's on." },
     { key: "one_lap", flag: "one-lap", label: "One-lap races", about: "National and Supercross races can be 1 lap long (the original starts at 2). A 1-lap race sends no leaderboard lap, as laps count from lap 2." },
   ]],
   ["Race display and camera", [
@@ -265,6 +265,7 @@ export const PHYSICS_KNOBS = [
   ["flip", "Air flip", "How fast leaning forward and back turns the bike over in the air.", 0, 300],
   ["twist", "Air turn", "How fast steering turns the bike in the air.", 0, 300],
   ["toughness", "Toughness", "How big a hit you take before you crash.", 50, 500],
+  ["flip_speed", "Flip speed", "With Enable flips on, how fast a held lean takes the bike over once it is well tipped. Does nothing with Enable flips off.", 25, 300],
 ];
 const PHYSICS_STEP = 5;
 const physicsWith = (changes) => PHYSICS_KNOBS.map(([k]) => changes[k] ?? 100);
@@ -327,9 +328,12 @@ export function readShareCode(text, kind) {
   return bytes.slice(1);
 }
 const physicsClamp = (v) => v.map((x, i) => Math.min(PHYSICS_KNOBS[i][4], Math.max(PHYSICS_KNOBS[i][3], Math.round(x / PHYSICS_STEP) * PHYSICS_STEP)));
-export const physicsCode = (v) => shareCode("PHYS", physicsClamp(v).map((x) => x / PHYSICS_STEP));
+// A code without a Flip speed is as long as they were before it.
+const PHYSICS_FIRST = 11;
+export const physicsCode = (v) => shareCode("PHYS", physicsClamp(v).map((x) => x / PHYSICS_STEP).slice(0, v[PHYSICS_FIRST] === 100 ? PHYSICS_FIRST : undefined));
 export function physicsFromCode(text) {
   const b = readShareCode(text, "PHYS");
+  if (b && b.length === PHYSICS_FIRST) b.push(100 / PHYSICS_STEP);
   return b && b.length === PHYSICS_KNOBS.length ? physicsClamp(b.map((x) => x * PHYSICS_STEP)) : null;
 }
 const physicsOriginal = (v) => v.every((x) => x === 100);
@@ -430,6 +434,7 @@ export function args(s) {
     a.push(`enhanced=${list.join(",")}`);
   }
   if (s.show_fps) a.push("show-fps");
+  if (Array.isArray(s.physics) && s.physics.length === PHYSICS_FIRST) s.physics = [...s.physics, 100];
   if (s.physics_studio && Array.isArray(s.physics) && s.physics.length === PHYSICS_KNOBS.length && !physicsOriginal(s.physics)) {
     a.push(`physics=${physicsCode(s.physics)}`);
   }
@@ -622,6 +627,7 @@ export function render(lookBox, box, s, changed) {
 
 /// The Physics Studio: its switch, a preset, the knobs and the share code.
 function physicsBox(s, set, touched) {
+  if (Array.isArray(s.physics) && s.physics.length === PHYSICS_FIRST) s.physics = [...s.physics, 100];
   if (!Array.isArray(s.physics) || s.physics.length !== PHYSICS_KNOBS.length) s.physics = physicsWith({});
   const box = el("div", {}, el("h3", { textContent: "Physics Studio", title: ABOUT_PHYSICS }));
   box.append(checkbox("Physics Studio", ABOUT_PHYSICS, !!s.physics_studio, (on) => set("physics_studio", on, true)));
@@ -638,7 +644,7 @@ function physicsBox(s, set, touched) {
       if (p) keep([...p[2]]);
     }, "Ready-made setups. Change any knob below after picking one.")));
   PHYSICS_KNOBS.forEach(([, label, about, min, max], i) => {
-    const hover = `${about} 100% is the original game.`;
+    const hover = `${about} ${i === PHYSICS_FIRST ? "100% is the speed Enable flips comes with." : "100% is the original game."}`;
     const [r, out] = slider(min, max, PHYSICS_STEP, "%", s.physics[i], (v) => {
       s.physics[i] = Number(v);
       save(s);
