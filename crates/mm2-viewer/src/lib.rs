@@ -3320,7 +3320,7 @@ async fn load_track_steps(
                 match read_archive(&res.join("ECO.RES")) {
                     Ok(bytes) => {
                         let (mut placed, mut solid, mut far) =
-                            eco::place(&eco, &rs2::Archive::parse(&bytes)?, &terrain);
+                            eco::place(&eco, &rs2::Archive::parse(&bytes)?, &archive, &terrain);
                         // Random gates take out the trees within 150 ft
                         // of each gate (0x460c50).
                         if random_course {

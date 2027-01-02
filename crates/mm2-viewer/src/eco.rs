@@ -9,8 +9,9 @@ use mm2_formats::trn::Terrain;
 use mm2_physics::collision::Trunk;
 
 /// Each object as a model placement, and the trunks; and each placement's
-/// far billboard, when its species has one.
-pub fn place(eco: &EcoSystem, models: &rs2::Archive, terrain: &Terrain) -> (Vec<Placement>, Vec<Trunk>, Vec<Option<crate::objects::Billboard>>) {
+/// far billboard, when its species has one. A species not in `models`
+/// (`ECO.RES`) may be a model the `track` brings of its own.
+pub fn place(eco: &EcoSystem, models: &rs2::Archive, track: &rs2::Archive, terrain: &Terrain) -> (Vec<Placement>, Vec<Trunk>, Vec<Option<crate::objects::Billboard>>) {
     // Positions count in the world's larger side over 65536 (0x45a290):
     // the collision grid's extent (0x4e39f5), which is the terrain's span,
     // one sample short of its size.
@@ -21,7 +22,8 @@ pub fn place(eco: &EcoSystem, models: &rs2::Archive, terrain: &Terrain) -> (Vec<
         .iter()
         .map(|s| {
             // Without the original's plants, the free pack's stand-in.
-            let Some(data) = models.get(&format!("{}.slt", s.name)) else {
+            let file = format!("{}.slt", s.name);
+            let Some(data) = models.get(&file).or_else(|| track.get(&file)) else {
                 return crate::freepack::plant_size(&s.name);
             };
             let model = mm2_formats::slt::parse(data).ok()?;
@@ -81,4 +83,42 @@ pub fn place(eco: &EcoSystem, models: &rs2::Archive, terrain: &Terrain) -> (Vec<
         }
     }
     (placements, trunks, billboards)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mm2_formats::esb::{Object, Species};
+
+    /// A plant `ECO.RES` lacks is placed when the track brings its model.
+    #[test]
+    fn a_track_may_bring_a_plant_of_its_own() {
+        let model = b"[Materials]\r\nNumberOfMaterials=1\r\n[Material - 0]\r\nTextureMap=a.tga\r\n[Object Hierarchy]\r\nfir,NONE,1,0,0,0,1,0,0,0,1,0,0,0\r\n[LOD Information]\r\nNumberOfLOD=1\r\n[LOD 0]\r\nNumberOfSurfaces=1\r\n[LOD 0 - Surface 0]\r\nNumberOfVertices=3\r\nNumberOfFaces=1\r\nNumberOfMaterials=1\r\nMaterial#0=0\r\n[LOD 0 - Surface 0 - Vertices]\r\n-2,0,0,0,0,1,0,1,.5,0,1,0,1,1,1\r\n2,0,0,0,0,1,1,1,.5,0,1,0,1,1,1\r\n0,10,0,0,0,1,1,0,.5,0,1,0,1,1,1\r\n[LOD 0 - Surface 0 - Faces]\r\n0,1,2\r\n[LOD 0 - Surface 0 - Object Pointer List]\r\n0,3\r\n";
+        let species = Species {
+            slot: 1,
+            name: "trackfir".into(),
+            billboard: String::new(),
+            height: [40.0; 3],
+            width: [8.0; 3],
+            billboard_rect: [0.0; 5],
+            billboard_extra: [0.0; 2],
+            shapes: vec![],
+        };
+        let eco = EcoSystem { species: vec![species], objects: vec![Object { species: 1, position: [0; 3], height: 0, width: 0 }] };
+        let ground = Terrain {
+            kind: 1,
+            size: 3,
+            heights: vec![0.0; 9],
+            normals: vec![[0, 127, 0]; 9],
+            surfaces: vec![0; 9],
+            scale: 4.0,
+            textures: Vec::new(),
+            tiles: Vec::new(),
+        };
+        let (none, with) = (rs2::build(&[("a.txt", b"a")]), rs2::build(&[("trackfir.slt", model)]));
+        let (none, with) = (rs2::Archive::parse(&none).unwrap(), rs2::Archive::parse(&with).unwrap());
+        assert!(place(&eco, &none, &none, &ground).0.is_empty());
+        let placed = place(&eco, &none, &with, &ground).0;
+        assert_eq!(placed[0].scale, [4.0, 4.0, 4.0]);
+    }
 }
