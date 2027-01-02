@@ -52,8 +52,8 @@ const BLOCK: u32 = 32;
 /// Ground with more samples a side than this has its blocks in fewer
 /// triangles too, a corner every `COARSE_STEP` cells, for those farther off
 /// than `COARSE_PAST`, ft.
-const COARSE_FROM: usize = 2400;
-const COARSE_STEP: u32 = 4;
+pub(crate) const COARSE_FROM: usize = 2400;
+pub(crate) const COARSE_STEP: u32 = 4;
 const COARSE_PAST: f32 = 1500.0;
 /// The shadow's mask, as 0x4defa0 makes it: 128 texels a side.
 const SHADOW_SIZE: u32 = 128;

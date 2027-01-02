@@ -170,8 +170,8 @@ impl SkyLight {
     }
 
     /// The far hills' shadows for a sun the way `to_sun` (the viewer's
-    /// x, y up, z), into each sample's b: the height (as g, from `low`
-    /// across `range`) below which the sun is hidden there by land
+    /// x, y up, z), into each sample's b and a (its fraction): the height
+    /// (as g, from `low` across `range`) below which the sun is hidden there by land
     /// further off than [`SHADE_FROM`] ft, at most the highest ground;
     /// the same as g where nothing far hides it. The shadow maps draw
     /// the nearer land's shadows (enhanced_fns.wgsl `far_sun`).
@@ -189,6 +189,7 @@ impl SkyLight {
             steps.push(d);
             d = (d * SHADE_GROWTH).max(d + s * 0.5);
         }
+        let loose = n > crate::renderer::COARSE_FROM;
         let high = self.ground.iter().copied().fold(f32::MIN, f32::max);
         let (low, range) = (self.low, self.range);
         let ground = &self.ground;
@@ -211,7 +212,18 @@ impl SkyLight {
                         hidden = hidden.max(h - d * climb);
                     }
                 }
-                texel[2] = (((hidden.min(high) - low) / range).clamp(0.0, 1.0) * 255.0).round() as u8;
+                // Far ground drawn in fewer triangles (renderer.rs) can lie
+                // under its samples, by more the steeper it is: what is not
+                // hidden is held that much lower, or cliffs are striped.
+                if loose && hidden == here && c > 0 && r > 0 && c < n - 1 && r < n - 1 {
+                    let (i, across) = (r * n + c, crate::renderer::COARSE_STEP as f32);
+                    hidden -= across * ((ground[i + 1] - ground[i - 1]).abs() + (ground[i + n] - ground[i - n]).abs()) / 2.0;
+                }
+                // In two bytes: one alone is a step of 16 ft where the
+                // land rises 4000, and its slopes came out in speckles.
+                let deep = ((hidden.min(high) - low) / range).clamp(0.0, 1.0) * 255.0;
+                texel[2] = deep as u8;
+                texel[3] = (deep.fract() * 255.0).round() as u8;
             }
         };
         let texels = &mut self.texels;
@@ -408,5 +420,18 @@ mod tests {
         let open = ditch.texels[16 * 32 + 4][0];
         assert!(floor < 200, "{floor}");
         assert!(open > 250, "{open}");
+    }
+
+    /// A mountainside no far land hides from the sun holds its own height
+    /// to well within the shader's soft edge, or it speckles.
+    #[test]
+    fn a_tall_hill_is_not_shaded_by_rounding() {
+        let mut map = SkyLight::plain(&terrain(64, |x, _| x as f32 * 17.3));
+        assert!(map.range > 4000.0);
+        map.shade_hills(glam::Vec3::new(1.0, 50.0, 0.0).normalize());
+        for (t, here) in map.texels.iter().zip(&map.ground) {
+            let hidden = map.low + (t[2] as f32 + t[3] as f32 / 255.0) / 255.0 * map.range;
+            assert!((hidden - here).abs() < 0.1, "{hidden} for {here}");
+        }
     }
 }
