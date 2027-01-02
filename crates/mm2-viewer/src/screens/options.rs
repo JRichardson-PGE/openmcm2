@@ -627,9 +627,9 @@ fn physics_control(name: &str) -> Option<(i32, usize)> {
 
 /// Knob `i` of `setup` a step up or down, kept in its range.
 fn step_physics(setup: &mut mm2_settings::physics::Setup, i: usize, by: i32) {
-    use mm2_settings::physics::{KNOBS, STEP};
+    use mm2_settings::physics::KNOBS;
     let k = &KNOBS[i];
-    setup.0[i] = setup.0[i].saturating_add_signed(by * STEP as i32).clamp(k.min, k.max);
+    setup.0[i] = setup.0[i].saturating_add_signed(by * k.step() as i32).clamp(k.min, k.max);
 }
 
 /// The preset after (or before) `setup`'s, round the list; from a custom
@@ -1889,7 +1889,7 @@ impl Options {
                 Some(p) => format!("{} {}: {}", PHYSICS_PRESET_ABOUT, p.name, p.about),
                 None => PHYSICS_PRESET_ABOUT.to_string(),
             },
-            Some(i) => mm2_settings::physics::KNOBS[i].hover(),
+            Some(i) => format!("{} 100% is the original game.", mm2_settings::physics::KNOBS[i].about),
             None => PHYSICS_ABOUT.to_string(),
         };
         d.set_text("PhyAbout", &about);
