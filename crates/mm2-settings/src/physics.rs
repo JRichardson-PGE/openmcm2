@@ -39,7 +39,7 @@ pub const KNOBS: [Knob; 12] = [
     Knob { key: "flip", label: "Air flip", about: "How fast leaning forward and back turns the bike over in the air.", min: 0, max: 300 },
     Knob { key: "twist", label: "Air turn", about: "How fast steering turns the bike in the air.", min: 0, max: 300 },
     Knob { key: "toughness", label: "Toughness", about: "How big a hit you take before you crash.", min: 50, max: 500 },
-    Knob { key: "flip_speed", label: "Flip speed", about: "With Enable flips on, how fast a held lean takes the bike over once it is well tipped. Does nothing with Enable flips off.", min: 25, max: 300 },
+    Knob { key: "flip_speed", label: "Flip speed", about: "With Enable flips on, how fast a held lean takes the bike over once it is well tipped. 500% lands a flip off a big jump. Does nothing with Enable flips off.", min: 100, max: 1000 },
 ];
 
 /// The knobs a code had before Flip speed: one without it is still made
@@ -47,10 +47,10 @@ pub const KNOBS: [Knob; 12] = [
 const FIRST_KNOBS: usize = 11;
 
 impl Knob {
-    /// What it does and what 100% is, for a hover.
-    pub fn hover(&self) -> String {
-        let whole = if self.key == "flip_speed" { "100% is the speed Enable flips comes with." } else { "100% is the original game." };
-        format!("{} {whole}", self.about)
+    /// How far one press of an arrow moves it, %: Flip speed's range is
+    /// long, so it goes in bigger steps.
+    pub fn step(&self) -> u32 {
+        if self.max > 500 { 5 * STEP } else { STEP }
     }
 }
 

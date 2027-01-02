@@ -31,8 +31,8 @@ pub struct Tune {
     pub twist: f32,
     /// How big a hit the rider takes before crashing.
     pub toughness: f32,
-    /// How fast a flip goes round ([`crate::Bike::flips`]): a factor on
-    /// the fork's own number, not the original's.
+    /// How fast a lean takes a well tipped bike over, with
+    /// [`crate::Bike::flips`] on.
     pub flip_speed: f32,
 }
 

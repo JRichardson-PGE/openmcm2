@@ -159,16 +159,16 @@ const CRASH_DROP: f32 = 1000.0;
 /// on it, the bike takes this many times the speed lost in one step.
 const LEVEL_PITCH: f32 = 0.342;
 /// Enable flips (an option, not the game's). The game's lean turns the bike
-/// 0.83 rad/s in the air, 7.5 s for a whole flip, longer than any jump. Up
-/// to `FLIP_FROM` rad off level a held lean turns it as the game does;
-/// from there to `FLIP_FULL` it works up to `FLIP_BOOST` times as fast.
+/// 0.83 rad/s in the air, 7.5 s for a whole flip, longer than most jumps.
+/// The Physics Studio's Flip speed ([`crate::Tune::flip_speed`]) makes it
+/// quicker: up to `FLIP_FROM` rad off level a held lean still turns it as
+/// the game does; from there to `FLIP_FULL` it works up to that speed.
 /// Past `FLIP_COMMIT` it is a flip, and it keeps that speed until it has
 /// come round to `FLIP_FROM` again, where the rider has the game's own fine
 /// control for the landing.
 const FLIP_FROM: f32 = 0.349;
 const FLIP_FULL: f32 = 0.785;
 const FLIP_COMMIT: f32 = 1.309;
-const FLIP_BOOST: f32 = 5.0;
 const LEVEL_LEAN: f32 = 0.866;
 const FORGIVING: f32 = 2.5;
 /// How far the centre of mass keeps above the ground, the frame's
@@ -719,8 +719,8 @@ pub struct Bike {
     /// roughly level on both wheels is not a crash; see [`FORGIVING`].
     pub forgiving_landings: bool,
     /// Enable flips (an option, not the game's): nose straight up or down
-    /// or upside down in the air is no crash, and a held lean turns the
-    /// bike fast enough to come round ([`Bike::flip_boost`]).
+    /// or upside down in the air is no crash. The lean turns the bike as
+    /// the game does unless the tune's `flip_speed` is up.
     pub flips: bool,
     /// Past [`FLIP_COMMIT`] in this jump and not yet back near level.
     flipping: bool,
@@ -2725,8 +2725,8 @@ impl Bike {
             return 1.0;
         }
         let share = ((off - FLIP_FROM) / (FLIP_FULL - FLIP_FROM)).clamp(0.0, 1.0);
-        // Never slower than the game's own lean.
-        1.0 + (FLIP_BOOST * self.tune.flip_speed - 1.0).max(0.0) * share
+        // At a speed of 1 exactly the game's own lean, and never slower.
+        1.0 + (self.tune.flip_speed - 1.0).max(0.0) * share
     }
 
     /// The roll the air rights: upside down in a flip that is how far the
@@ -3307,6 +3307,7 @@ mod tests {
         let mut bike = Bike::new(&Flat, Vec3::ZERO, Vec3::Z);
         bike.original = original;
         bike.flips = flips;
+        bike.tune.flip_speed = 5.0;
         // Straight down onto the flat is a hard landing; that isn't tested.
         bike.crash_tolerance = 5.0;
         ride(&mut bike, &Flat, Controls::default(), 3.5); // past the spawn guard
@@ -3363,18 +3364,18 @@ mod tests {
             assert_eq!(bike.flip_boost(-1.0, look, up), 1.0);
         }
         bike.flips = true;
+        // At Flip speed 1 it is the game's lean everywhere.
+        for deg in [-20.0, 0.0, 20.0, 50.0, 90.0, 180.0, -70.0, -50.0] {
+            let (look, up) = at(deg);
+            assert_eq!(bike.flip_boost(-1.0, look, up), 1.0, "{deg}");
+        }
+        bike.tune.flip_speed = 5.0;
         for (deg, lean) in [(19.0, -1.0), (-19.0, 1.0), (60.0, 1.0), (-60.0, -1.0)] {
             let (look, up) = at(deg);
             assert_eq!(bike.flip_boost(lean, look, up), 1.0, "{deg} {lean}");
         }
         let (look, up) = at(70.0);
         assert!(bike.flip_boost(-1.0, look, up) > 4.0);
-        // The Physics Studio's Flip speed, never under the game's lean.
-        for (speed, boost) in [(2.0, 2.0 * FLIP_BOOST), (0.5, 0.5 * FLIP_BOOST), (0.0, 1.0)] {
-            bike.tune.flip_speed = speed;
-            assert!((bike.flip_boost(-1.0, look, up) - boost).abs() < 1e-4, "{speed}");
-        }
-        bike.tune.flip_speed = 1.0;
         // Once over, it keeps its speed coming round, until near level.
         for (deg, fast) in [(100.0, true), (180.0, true), (-70.0, true), (-19.0, false), (-50.0, false)] {
             let (look, up) = at(deg);
